@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from codeatlas.runtime import build_runtime
 
-app = FastAPI(title="CodeAtlas API", version="0.1.0")
+app = FastAPI(title="CodeAtlas API", version="0.2.0")
 
 
 class IndexRequest(BaseModel):
@@ -54,6 +54,7 @@ def search(request: SearchRequest) -> dict[str, object]:
                 "score": hit.score,
                 "lexical_rank": hit.lexical_rank,
                 "vector_rank": hit.vector_rank,
+                "graph_rank": hit.graph_rank,
                 "path": hit.chunk.relative_path,
                 "symbol": hit.chunk.symbol,
                 "start_line": hit.chunk.start_line,

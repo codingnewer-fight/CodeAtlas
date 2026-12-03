@@ -34,6 +34,7 @@ def search(
             "score": round(hit.score, 6),
             "lexical_rank": hit.lexical_rank,
             "vector_rank": hit.vector_rank,
+            "graph_rank": hit.graph_rank,
             "citation": hit.chunk.citation,
             "symbol": hit.chunk.symbol,
             "preview": hit.chunk.content[:500],

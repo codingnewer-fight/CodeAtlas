@@ -14,9 +14,10 @@
 
 ## v0.2 - Code structure and scale
 
-- [ ] Tree-sitter parser for Python/Java/Go/JS/TS/C/C++/Rust
-- [ ] Symbol table: definition, reference, import and inheritance edges
-- [ ] Call/dependency graph expansion as a third retriever
+- [x] Tree-sitter parser for Python/Java/Go/JS/TS/C/C++/Rust
+- [x] Symbol table with definitions, calls and imports
+- [x] Call graph expansion as a third retriever
+- [ ] Inheritance, interface implementation and cross-file import resolution
 - [ ] HNSW/USearch approximate nearest-neighbour index
 - [ ] Cross-encoder reranker
 - [ ] Repository snapshots keyed by Git commit

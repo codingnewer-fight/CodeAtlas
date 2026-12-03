@@ -64,3 +64,57 @@ def test_deleted_files_are_removed(tmp_path: Path) -> None:
     assert stats.deleted_files == 1
     assert retriever.search(repository, "legacy parser old format", top_k=5) == []
 
+
+def test_symbol_graph_links_callers_and_callees(tmp_path: Path) -> None:
+    repository = tmp_path / "repo"
+    repository.mkdir()
+    (repository / "controller.py").write_text(
+        "from auth import refresh_access_token\n\n"
+        "def handle_login(request):\n"
+        "    return refresh_access_token(request.refresh_token)\n",
+        encoding="utf-8",
+    )
+    (repository / "auth.py").write_text(
+        "def refresh_access_token(token):\n"
+        "    return issue_new_credentials(token)\n\n"
+        "def issue_new_credentials(token):\n"
+        "    return {'access_token': token}\n",
+        encoding="utf-8",
+    )
+    storage = Storage(tmp_path / "index.db")
+    embedder = HashingEmbedder()
+    indexer = RepositoryIndexer(storage, embedder)
+    indexer.index(repository)
+
+    repository_id = storage.repository_id(str(repository.resolve()))
+    controller = next(
+        chunk
+        for chunk in storage.all_chunks(repository_id)
+        if chunk.symbol == "handle_login"
+    )
+    neighbors = storage.graph_neighbors(repository_id, [controller.id], limit=10)
+    assert any(chunk.symbol == "refresh_access_token" for chunk in neighbors)
+    symbols, edges = storage.graph_counts(repository_id)
+    assert symbols == 3
+    assert edges >= 2
+
+
+def test_index_version_change_forces_rebuild(tmp_path: Path) -> None:
+    repository = tmp_path / "repo"
+    repository.mkdir()
+    (repository / "main.py").write_text("def run():\n    return 1\n", encoding="utf-8")
+    database = tmp_path / "index.db"
+    embedder = HashingEmbedder()
+    storage = Storage(database)
+    indexer = RepositoryIndexer(storage, embedder)
+    first = indexer.index(repository)
+    assert first.added_files == 1
+
+    with storage.connect() as connection:
+        connection.execute("UPDATE repositories SET index_version = 1")
+
+    reopened = Storage(database)
+    rebuilt = RepositoryIndexer(reopened, embedder).index(repository)
+    assert rebuilt.added_files == 1
+    assert rebuilt.unchanged_files == 0
+

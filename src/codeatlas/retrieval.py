@@ -22,12 +22,14 @@ class HybridRetriever:
         *,
         lexical_weight: float = 1.0,
         vector_weight: float = 1.0,
+        graph_weight: float = 0.7,
         rrf_k: int = 60,
     ) -> None:
         self.storage = storage
         self.embedder = embedder
         self.lexical_weight = lexical_weight
         self.vector_weight = vector_weight
+        self.graph_weight = graph_weight
         self.rrf_k = rrf_k
 
     def search(self, repository: Path, query: str, *, top_k: int = 10) -> list[SearchHit]:
@@ -48,6 +50,7 @@ class HybridRetriever:
         chunks: dict[str, CodeChunk] = {}
         lexical_ranks: dict[str, int] = {}
         vector_ranks: dict[str, int] = {}
+        graph_ranks: dict[str, int] = {}
 
         for rank, chunk in enumerate(lexical, start=1):
             chunks[chunk.id] = chunk
@@ -58,6 +61,18 @@ class HybridRetriever:
             vector_ranks[chunk.id] = rank
             scores[chunk.id] += self.vector_weight / (self.rrf_k + rank)
 
+        seed_ids = [chunk.id for chunk in lexical[:10]]
+        seed_ids.extend(chunk.id for chunk in vector[:10])
+        graph = self.storage.graph_neighbors(
+            repository_id,
+            list(dict.fromkeys(seed_ids)),
+            limit=candidate_limit,
+        )
+        for rank, chunk in enumerate(graph, start=1):
+            chunks[chunk.id] = chunk
+            graph_ranks[chunk.id] = rank
+            scores[chunk.id] += self.graph_weight / (self.rrf_k + rank)
+
         ranked = sorted(scores, key=scores.__getitem__, reverse=True)[:top_k]
         return [
             SearchHit(
@@ -65,6 +80,7 @@ class HybridRetriever:
                 score=scores[chunk_id],
                 lexical_rank=lexical_ranks.get(chunk_id),
                 vector_rank=vector_ranks.get(chunk_id),
+                graph_rank=graph_ranks.get(chunk_id),
             )
             for chunk_id in ranked
         ]

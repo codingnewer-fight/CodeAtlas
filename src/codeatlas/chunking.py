@@ -6,6 +6,7 @@ import re
 from collections.abc import Iterable
 
 from codeatlas.models import CodeChunk
+from codeatlas.symbols import ParsedStructure, analyze_source, structural_regions
 
 SYMBOL_PATTERNS = [
     re.compile(r"^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)"),
@@ -134,9 +135,18 @@ def chunk_source(
     language: str,
     max_lines: int = 120,
     overlap: int = 20,
+    structure: ParsedStructure | None = None,
 ) -> list[CodeChunk]:
     lines = source.splitlines()
-    regions = _python_regions(source) if language == "python" else _generic_regions(lines)
+    if language == "python":
+        regions = _python_regions(source)
+    else:
+        if structure is None:
+            try:
+                structure = analyze_source(source, language)
+            except (ImportError, ValueError):
+                structure = ParsedStructure(definitions=(), edges=())
+        regions = structural_regions(structure) or _generic_regions(lines)
     chunks: list[CodeChunk] = []
 
     if not regions:

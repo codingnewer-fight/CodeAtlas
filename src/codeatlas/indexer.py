@@ -10,6 +10,7 @@ from codeatlas.discovery import discover_files
 from codeatlas.embeddings import Embedder
 from codeatlas.models import CodeChunk, IndexStats
 from codeatlas.storage import Storage
+from codeatlas.symbols import ParsedStructure, analyze_source
 
 
 class RepositoryIndexer:
@@ -44,10 +45,15 @@ class RepositoryIndexer:
                 stats.unchanged_files += 1
                 continue
             source = raw.decode("utf-8", errors="replace")
+            try:
+                structure = analyze_source(source, item.language)
+            except (ImportError, ValueError):
+                structure = ParsedStructure(definitions=(), edges=())
             chunks = chunk_source(
                 source,
                 relative_path=item.relative_path,
                 language=item.language,
+                structure=structure,
             )
             chunks = self._attach_embeddings(chunks)
             self.storage.replace_file(
@@ -57,8 +63,12 @@ class RepositoryIndexer:
                 content_hash=content_hash,
                 size_bytes=item.size_bytes,
                 chunks=chunks,
+                definitions=structure.definitions,
+                edges=structure.edges,
             )
             stats.indexed_chunks += len(chunks)
+            stats.indexed_symbols += len(structure.definitions)
+            stats.indexed_edges += len(structure.edges)
             if item.relative_path in existing:
                 stats.changed_files += 1
             else:

@@ -5,11 +5,12 @@
 | Component | Responsibility |
 | --- | --- |
 | `discovery.py` | Git-aware file discovery, ignore rules, text/binary filtering |
-| `chunking.py` | Python AST chunking and language-agnostic symbol/window fallback |
+| `symbols.py` | Tree-sitter parsing, definitions, calls, imports and structural regions |
+| `chunking.py` | AST/symbol-aware chunks with a generic window fallback |
 | `embeddings.py` | Zero-config hashing embeddings and OpenAI-compatible embeddings |
-| `storage.py` | SQLite metadata, chunk storage, FTS5 lexical index and vectors |
+| `storage.py` | SQLite metadata, FTS5, vectors, symbols and graph edges |
 | `indexer.py` | Content-hash incremental indexing and deletion reconciliation |
-| `retrieval.py` | BM25/vector candidate generation and weighted RRF |
+| `retrieval.py` | BM25/vector/graph candidate generation and weighted RRF |
 | `answering.py` | Citation-preserving context construction and grounded generation |
 | `evaluation.py` | File-level Recall@K, MRR and latency measurement |
 
@@ -25,14 +26,15 @@ Chunk IDs are deterministic hashes of repository path, line range and content ha
 
 ## Retrieval
 
-Lexical and vector retrieval produce independent ranked lists. CodeAtlas combines them with weighted Reciprocal Rank Fusion:
+Lexical, vector and code-graph retrieval produce independent ranked lists. CodeAtlas combines them with weighted Reciprocal Rank Fusion:
 
 ```text
 score(d) = w_lexical / (k + rank_lexical(d))
          + w_vector  / (k + rank_vector(d))
+         + w_graph   / (k + rank_graph(d))
 ```
 
-This avoids comparing incomparable BM25 and cosine score scales. The `v0.2` graph retriever will contribute a third ranked list through the same fusion interface.
+This avoids comparing incomparable BM25 and cosine score scales. Graph expansion follows outgoing calls and reverse caller edges from the strongest lexical/vector candidates.
 
 ## Security boundary
 

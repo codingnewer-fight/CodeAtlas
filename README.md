@@ -4,15 +4,16 @@
 
 CodeAtlas 的目标不是把代码简单切块后丢进向量库，而是建立一条可评测、可扩展的代码检索链路：
 
-- Python AST + 多语言通用符号切分
+- Tree-sitter 多语言结构解析（Python、JS/TS、Java、Go、C/C++、Rust）
 - SQLite FTS5/BM25 与向量检索
-- Reciprocal Rank Fusion（RRF）混合排序
+- 符号定义、调用边与代码图谱扩展
+- BM25、向量、图谱三路 Reciprocal Rank Fusion（RRF）
 - 基于文件内容哈希的增量索引与删除同步
 - 文件路径和行号级引用
 - OpenAI 兼容 Embedding/Chat API
 - CLI、FastAPI 与离线评测共用同一检索内核
 
-当前版本是可运行的 `v0.1`：先把索引、检索、问答和评测闭环做扎实。代码图谱、Tree-sitter 多语言解析、Reranker 与 ANN 索引将在后续里程碑中加入。
+当前版本已经完成 `v0.2` 的结构检索基础：索引、检索、代码图谱、问答和评测共用同一存储与运行时。下一阶段将重点加入 Reranker、ANN 索引和真实大型仓库评测。
 
 ## 1. 快速开始
 
@@ -62,12 +63,13 @@ codeatlas serve --host 127.0.0.1 --port 8000
 Repository
    │  Git-aware discovery + content hash
    ▼
-Language detection ──▶ AST / symbol-aware chunking
+Language detection ──▶ Tree-sitter / symbol-aware chunking
    │
    ├──▶ SQLite FTS5 (BM25)
    └──▶ Embedding store (exact cosine in v0.1)
+   └──▶ Symbol + call graph
               │
-Query ────────┴──▶ RRF hybrid retrieval
+Query ────────┴──▶ Three-way RRF retrieval
                          │
                          ├──▶ Search results with path:line citations
                          └──▶ Context builder ─▶ LLM ─▶ grounded answer

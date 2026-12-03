@@ -36,6 +36,24 @@ class SearchHit:
     score: float
     lexical_rank: int | None = None
     vector_rank: int | None = None
+    graph_rank: int | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class SymbolDefinition:
+    name: str
+    qualified_name: str
+    kind: str
+    start_line: int
+    end_line: int
+
+
+@dataclass(slots=True, frozen=True)
+class SymbolEdge:
+    source_qualified_name: str
+    target_name: str
+    kind: str
+    line: int
 
 
 @dataclass(slots=True)
@@ -47,5 +65,7 @@ class IndexStats:
     deleted_files: int = 0
     unchanged_files: int = 0
     indexed_chunks: int = 0
+    indexed_symbols: int = 0
+    indexed_edges: int = 0
     elapsed_seconds: float = 0.0
 

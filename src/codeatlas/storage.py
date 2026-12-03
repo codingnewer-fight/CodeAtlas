@@ -6,8 +6,10 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 
-from codeatlas.models import CodeChunk
+from codeatlas.models import CodeChunk, SymbolDefinition, SymbolEdge
 from codeatlas.text import fts_query, lexical_document
+
+CURRENT_INDEX_VERSION = 2
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -17,6 +19,7 @@ CREATE TABLE IF NOT EXISTS repositories (
     id INTEGER PRIMARY KEY,
     root_path TEXT NOT NULL UNIQUE,
     embedding_identity TEXT NOT NULL,
+    index_version INTEGER NOT NULL DEFAULT 2,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -50,6 +53,36 @@ CREATE TABLE IF NOT EXISTS chunks (
 CREATE INDEX IF NOT EXISTS idx_files_repository ON files(repository_id);
 CREATE INDEX IF NOT EXISTS idx_chunks_repository ON chunks(repository_id);
 
+CREATE TABLE IF NOT EXISTS symbols (
+    id TEXT PRIMARY KEY,
+    repository_id INTEGER NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+    file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    chunk_id TEXT REFERENCES chunks(id) ON DELETE SET NULL,
+    name TEXT NOT NULL,
+    qualified_name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    start_line INTEGER NOT NULL,
+    end_line INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS edges (
+    id INTEGER PRIMARY KEY,
+    repository_id INTEGER NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+    file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    source_qualified_name TEXT NOT NULL,
+    target_name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    line INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_symbols_repository_name
+ON symbols(repository_id, name);
+CREATE INDEX IF NOT EXISTS idx_symbols_chunk ON symbols(chunk_id);
+CREATE INDEX IF NOT EXISTS idx_edges_repository_target
+ON edges(repository_id, target_name);
+CREATE INDEX IF NOT EXISTS idx_edges_repository_source
+ON edges(repository_id, source_qualified_name);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
     chunk_id UNINDEXED,
     repository_id UNINDEXED,
@@ -67,6 +100,13 @@ class Storage:
         self.database_path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as connection:
             connection.executescript(SCHEMA)
+            repository_columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(repositories)")
+            }
+            if "index_version" not in repository_columns:
+                connection.execute(
+                    "ALTER TABLE repositories ADD COLUMN index_version INTEGER NOT NULL DEFAULT 1"
+                )
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
@@ -85,13 +125,20 @@ class Storage:
     def ensure_repository(self, root_path: str, embedding_identity: str) -> int:
         with self.connect() as connection:
             row = connection.execute(
-                "SELECT id, embedding_identity FROM repositories WHERE root_path = ?",
+                """
+                SELECT id, embedding_identity, index_version
+                FROM repositories
+                WHERE root_path = ?
+                """,
                 (root_path,),
             ).fetchone()
             if row is None:
                 cursor = connection.execute(
-                    "INSERT INTO repositories(root_path, embedding_identity) VALUES (?, ?)",
-                    (root_path, embedding_identity),
+                    """
+                    INSERT INTO repositories(root_path, embedding_identity, index_version)
+                    VALUES (?, ?, ?)
+                    """,
+                    (root_path, embedding_identity, CURRENT_INDEX_VERSION),
                 )
                 return int(cursor.lastrowid)
             if row["embedding_identity"] != embedding_identity:
@@ -100,8 +147,18 @@ class Storage:
                     "a separate "
                     "CODEATLAS_STATE_DIR."
                 )
+            if int(row["index_version"]) != CURRENT_INDEX_VERSION:
+                connection.execute(
+                    "DELETE FROM chunks_fts WHERE repository_id = ?", (row["id"],)
+                )
+                connection.execute("DELETE FROM files WHERE repository_id = ?", (row["id"],))
             connection.execute(
-                "UPDATE repositories SET updated_at = CURRENT_TIMESTAMP WHERE id = ?", (row["id"],)
+                """
+                UPDATE repositories
+                SET updated_at = CURRENT_TIMESTAMP, index_version = ?
+                WHERE id = ?
+                """,
+                (CURRENT_INDEX_VERSION, row["id"]),
             )
             return int(row["id"])
 
@@ -144,6 +201,8 @@ class Storage:
         content_hash: str,
         size_bytes: int,
         chunks: Sequence[CodeChunk],
+        definitions: Sequence[SymbolDefinition] = (),
+        edges: Sequence[SymbolEdge] = (),
     ) -> None:
         with self.connect() as connection:
             old_chunks = connection.execute(
@@ -198,6 +257,55 @@ class Storage:
                         lexical_document(chunk.content),
                     ),
                 )
+            for definition in definitions:
+                chunk_id = next(
+                    (
+                        chunk.id
+                        for chunk in chunks
+                        if chunk.start_line <= definition.start_line <= chunk.end_line
+                    ),
+                    None,
+                )
+                symbol_id = (
+                    f"{repository_id}:{relative_path}:{definition.qualified_name}:"
+                    f"{definition.start_line}"
+                )
+                connection.execute(
+                    """
+                    INSERT INTO symbols(
+                        id, repository_id, file_id, chunk_id, name, qualified_name,
+                        kind, start_line, end_line
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        symbol_id,
+                        repository_id,
+                        file_id,
+                        chunk_id,
+                        definition.name,
+                        definition.qualified_name,
+                        definition.kind,
+                        definition.start_line,
+                        definition.end_line,
+                    ),
+                )
+            for edge in edges:
+                connection.execute(
+                    """
+                    INSERT INTO edges(
+                        repository_id, file_id, source_qualified_name,
+                        target_name, kind, line
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        repository_id,
+                        file_id,
+                        edge.source_qualified_name,
+                        edge.target_name,
+                        edge.kind,
+                        edge.line,
+                    ),
+                )
 
     def lexical_search(self, repository_id: int, query: str, limit: int) -> list[CodeChunk]:
         expression = fts_query(query)
@@ -221,6 +329,107 @@ class Storage:
                 "SELECT * FROM chunks WHERE repository_id = ?", (repository_id,)
             ).fetchall()
         return [self._row_to_chunk(row) for row in rows]
+
+    def graph_neighbors(
+        self,
+        repository_id: int,
+        seed_chunk_ids: Sequence[str],
+        *,
+        limit: int,
+    ) -> list[CodeChunk]:
+        if not seed_chunk_ids:
+            return []
+        placeholders = ",".join("?" for _ in seed_chunk_ids)
+        with self.connect() as connection:
+            seed_symbols = connection.execute(
+                f"""
+                SELECT name, qualified_name
+                FROM symbols
+                WHERE repository_id = ? AND chunk_id IN ({placeholders})
+                """,
+                (repository_id, *seed_chunk_ids),
+            ).fetchall()
+            if not seed_symbols:
+                return []
+
+            seed_names = sorted({str(row["name"]) for row in seed_symbols})
+            seed_qualified = sorted({str(row["qualified_name"]) for row in seed_symbols})
+            source_placeholders = ",".join("?" for _ in seed_qualified)
+            outgoing = connection.execute(
+                f"""
+                SELECT DISTINCT target_name
+                FROM edges
+                WHERE repository_id = ?
+                  AND kind = 'call'
+                  AND source_qualified_name IN ({source_placeholders})
+                """,
+                (repository_id, *seed_qualified),
+            ).fetchall()
+            target_names = sorted({str(row["target_name"]) for row in outgoing})
+
+            name_placeholders = ",".join("?" for _ in seed_names)
+            incoming = connection.execute(
+                f"""
+                SELECT DISTINCT source_qualified_name
+                FROM edges
+                WHERE repository_id = ?
+                  AND kind = 'call'
+                  AND target_name IN ({name_placeholders})
+                """,
+                (repository_id, *seed_names),
+            ).fetchall()
+            source_names = sorted({str(row["source_qualified_name"]) for row in incoming})
+
+            candidate_ids: list[str] = []
+            if target_names:
+                target_placeholders = ",".join("?" for _ in target_names)
+                rows = connection.execute(
+                    f"""
+                    SELECT chunk_id
+                    FROM symbols
+                    WHERE repository_id = ?
+                      AND name IN ({target_placeholders})
+                      AND chunk_id IS NOT NULL
+                    """,
+                    (repository_id, *target_names),
+                ).fetchall()
+                candidate_ids.extend(str(row["chunk_id"]) for row in rows)
+            if source_names:
+                incoming_placeholders = ",".join("?" for _ in source_names)
+                rows = connection.execute(
+                    f"""
+                    SELECT chunk_id
+                    FROM symbols
+                    WHERE repository_id = ?
+                      AND qualified_name IN ({incoming_placeholders})
+                      AND chunk_id IS NOT NULL
+                    """,
+                    (repository_id, *source_names),
+                ).fetchall()
+                candidate_ids.extend(str(row["chunk_id"]) for row in rows)
+
+            seed_set = set(seed_chunk_ids)
+            unique_ids = list(dict.fromkeys(item for item in candidate_ids if item not in seed_set))
+            if not unique_ids:
+                return []
+            unique_ids = unique_ids[:limit]
+            chunk_placeholders = ",".join("?" for _ in unique_ids)
+            chunk_rows = connection.execute(
+                f"SELECT * FROM chunks WHERE id IN ({chunk_placeholders})",
+                unique_ids,
+            ).fetchall()
+            chunks_by_id = {str(row["id"]): self._row_to_chunk(row) for row in chunk_rows}
+            return [chunks_by_id[item] for item in unique_ids if item in chunks_by_id]
+
+    def graph_counts(self, repository_id: int) -> tuple[int, int]:
+        with self.connect() as connection:
+            symbols = connection.execute(
+                "SELECT COUNT(*) FROM symbols WHERE repository_id = ?", (repository_id,)
+            ).fetchone()[0]
+            edges = connection.execute(
+                "SELECT COUNT(*) FROM edges WHERE repository_id = ?", (repository_id,)
+            ).fetchone()[0]
+        return int(symbols), int(edges)
 
     @staticmethod
     def _row_to_chunk(row: sqlite3.Row) -> CodeChunk:
