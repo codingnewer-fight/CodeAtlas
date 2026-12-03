@@ -5,6 +5,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
+from codeatlas.ann import PersistentVectorIndex
 from codeatlas.chunking import chunk_source
 from codeatlas.discovery import discover_files
 from codeatlas.embeddings import Embedder
@@ -20,10 +21,12 @@ class RepositoryIndexer:
         embedder: Embedder,
         *,
         embedding_batch_size: int = 64,
+        vector_index: PersistentVectorIndex | None = None,
     ) -> None:
         self.storage = storage
         self.embedder = embedder
         self.embedding_batch_size = embedding_batch_size
+        self.vector_index = vector_index
 
     def index(self, repository: Path) -> IndexStats:
         started = time.perf_counter()
@@ -74,6 +77,17 @@ class RepositoryIndexer:
             else:
                 stats.added_files += 1
 
+        if self.vector_index is not None and (
+            stats.added_files
+            or stats.changed_files
+            or stats.deleted_files
+            or not self.vector_index.exists(repository_id)
+        ):
+            vector_stats = self.vector_index.sync(
+                repository_id, self.storage.all_chunks(repository_id)
+            )
+            stats.vector_index_added = vector_stats.added
+            stats.vector_index_removed = vector_stats.removed
         stats.elapsed_seconds = time.perf_counter() - started
         return stats
 

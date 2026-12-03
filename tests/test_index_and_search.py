@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from codeatlas.ann import PersistentVectorIndex
 from codeatlas.embeddings import HashingEmbedder
 from codeatlas.indexer import RepositoryIndexer
 from codeatlas.retrieval import HybridRetriever
@@ -117,4 +118,23 @@ def test_index_version_change_forces_rebuild(tmp_path: Path) -> None:
     rebuilt = RepositoryIndexer(reopened, embedder).index(repository)
     assert rebuilt.added_files == 1
     assert rebuilt.unchanged_files == 0
+
+
+def test_indexer_persists_ann_and_retriever_uses_it(tmp_path: Path) -> None:
+    repository = tmp_path / "repo"
+    repository.mkdir()
+    (repository / "cache.py").write_text(
+        "def invalidate_distributed_cache(key):\n    return publish_eviction(key)\n",
+        encoding="utf-8",
+    )
+    storage = Storage(tmp_path / "index.db")
+    embedder = HashingEmbedder()
+    vectors = PersistentVectorIndex(tmp_path / "vectors")
+    indexer = RepositoryIndexer(storage, embedder, vector_index=vectors)
+    stats = indexer.index(repository)
+    assert stats.vector_index_added == stats.indexed_chunks
+
+    retriever = HybridRetriever(storage, embedder, vector_index=vectors)
+    hits = retriever.search(repository, "distributed cache eviction", top_k=3)
+    assert hits[0].chunk.relative_path == "cache.py"
 

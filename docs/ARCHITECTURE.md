@@ -8,6 +8,7 @@
 | `symbols.py` | Tree-sitter parsing, definitions, calls, imports and structural regions |
 | `chunking.py` | AST/symbol-aware chunks with a generic window fallback |
 | `embeddings.py` | Zero-config hashing embeddings and OpenAI-compatible embeddings |
+| `ann.py` | Persistent USearch/HNSW index and incremental key synchronization |
 | `storage.py` | SQLite metadata, FTS5, vectors, symbols and graph edges |
 | `indexer.py` | Content-hash incremental indexing and deletion reconciliation |
 | `retrieval.py` | BM25/vector/graph candidate generation and weighted RRF |
@@ -21,6 +22,8 @@ The indexer computes SHA-256 for every discovered text file and compares it with
 - unchanged: no parsing or embedding request;
 - added/changed: old chunks are transactionally replaced;
 - deleted: file metadata, chunks and FTS rows are removed.
+
+After the transactional SQLite update, the ANN layer compares deterministic chunk keys and only adds or removes changed vectors before atomically replacing the persisted index file.
 
 Chunk IDs are deterministic hashes of repository path, line range and content hash. This makes traces reproducible and allows future cache reuse.
 

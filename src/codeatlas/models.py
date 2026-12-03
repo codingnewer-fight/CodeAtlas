@@ -67,5 +67,7 @@ class IndexStats:
     indexed_chunks: int = 0
     indexed_symbols: int = 0
     indexed_edges: int = 0
+    vector_index_added: int = 0
+    vector_index_removed: int = 0
     elapsed_seconds: float = 0.0
 

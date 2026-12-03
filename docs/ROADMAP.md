@@ -18,7 +18,8 @@
 - [x] Symbol table with definitions, calls and imports
 - [x] Call graph expansion as a third retriever
 - [ ] Inheritance, interface implementation and cross-file import resolution
-- [ ] HNSW/USearch approximate nearest-neighbour index
+- [x] Persistent HNSW/USearch approximate nearest-neighbour index
+- [ ] ANN recall/latency benchmark against exact cosine search
 - [ ] Cross-encoder reranker
 - [ ] Repository snapshots keyed by Git commit
 

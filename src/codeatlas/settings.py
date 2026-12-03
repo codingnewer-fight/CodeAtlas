@@ -8,6 +8,7 @@ from pathlib import Path
 @dataclass(slots=True, frozen=True)
 class Settings:
     state_dir: Path
+    vector_backend: str
     embedding_provider: str
     embedding_model: str
     embedding_base_url: str
@@ -24,6 +25,7 @@ class Settings:
     def from_env(cls) -> Settings:
         return cls(
             state_dir=Path(os.getenv("CODEATLAS_STATE_DIR", ".codeatlas")).resolve(),
+            vector_backend=os.getenv("CODEATLAS_VECTOR_BACKEND", "usearch").lower(),
             embedding_provider=os.getenv("CODEATLAS_EMBEDDING_PROVIDER", "hashing").lower(),
             embedding_model=os.getenv(
                 "CODEATLAS_EMBEDDING_MODEL", "text-embedding-3-small"

@@ -6,10 +6,11 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 
+from codeatlas.ann import vector_key_for
 from codeatlas.models import CodeChunk, SymbolDefinition, SymbolEdge
 from codeatlas.text import fts_query, lexical_document
 
-CURRENT_INDEX_VERSION = 2
+CURRENT_INDEX_VERSION = 3
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -47,6 +48,7 @@ CREATE TABLE IF NOT EXISTS chunks (
     end_line INTEGER NOT NULL,
     content TEXT NOT NULL,
     content_hash TEXT NOT NULL,
+    vector_key INTEGER NOT NULL,
     embedding_json TEXT NOT NULL
 );
 
@@ -107,6 +109,17 @@ class Storage:
                 connection.execute(
                     "ALTER TABLE repositories ADD COLUMN index_version INTEGER NOT NULL DEFAULT 1"
                 )
+            chunk_columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(chunks)")
+            }
+            if "vector_key" not in chunk_columns:
+                connection.execute("ALTER TABLE chunks ADD COLUMN vector_key INTEGER")
+            connection.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_chunks_repository_vector_key
+                ON chunks(repository_id, vector_key)
+                """
+            )
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
@@ -228,8 +241,8 @@ class Storage:
                     """
                     INSERT INTO chunks(
                         id, file_id, repository_id, relative_path, language, symbol, kind,
-                        start_line, end_line, content, content_hash, embedding_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        start_line, end_line, content, content_hash, vector_key, embedding_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         chunk.id,
@@ -243,6 +256,7 @@ class Storage:
                         chunk.end_line,
                         chunk.content,
                         chunk.content_hash,
+                        vector_key_for(chunk.id),
                         json.dumps(chunk.embedding, separators=(",", ":")),
                     ),
                 )
@@ -329,6 +343,23 @@ class Storage:
                 "SELECT * FROM chunks WHERE repository_id = ?", (repository_id,)
             ).fetchall()
         return [self._row_to_chunk(row) for row in rows]
+
+    def chunks_by_vector_keys(
+        self, repository_id: int, vector_keys: Sequence[int]
+    ) -> list[CodeChunk]:
+        if not vector_keys:
+            return []
+        placeholders = ",".join("?" for _ in vector_keys)
+        with self.connect() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT * FROM chunks
+                WHERE repository_id = ? AND vector_key IN ({placeholders})
+                """,
+                (repository_id, *vector_keys),
+            ).fetchall()
+        chunks_by_key = {int(row["vector_key"]): self._row_to_chunk(row) for row in rows}
+        return [chunks_by_key[key] for key in vector_keys if key in chunks_by_key]
 
     def graph_neighbors(
         self,

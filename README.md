@@ -8,12 +8,13 @@ CodeAtlas 的目标不是把代码简单切块后丢进向量库，而是建立�
 - SQLite FTS5/BM25 与向量检索
 - 符号定义、调用边与代码图谱扩展
 - BM25、向量、图谱三路 Reciprocal Rank Fusion（RRF）
+- USearch/HNSW 持久化近似向量索引与增量同步
 - 基于文件内容哈希的增量索引与删除同步
 - 文件路径和行号级引用
 - OpenAI 兼容 Embedding/Chat API
 - CLI、FastAPI 与离线评测共用同一检索内核
 
-当前版本已经完成 `v0.2` 的结构检索基础：索引、检索、代码图谱、问答和评测共用同一存储与运行时。下一阶段将重点加入 Reranker、ANN 索引和真实大型仓库评测。
+当前版本已经完成 `v0.2` 的结构检索与持久化 ANN 基础：索引、检索、代码图谱、问答和评测共用同一存储与运行时。下一阶段将重点加入 Reranker、ANN 对照实验和真实大型仓库评测。
 
 ## 1. 快速开始
 
@@ -32,7 +33,7 @@ codeatlas index "D:\path\to\repository"
 codeatlas search "认证失败后在哪里刷新 token" --repo "D:\path\to\repository" --top-k 8
 ```
 
-默认使用零配置的 hashing embedding，适合跑通流程和单元测试。使用真实语义向量时：
+默认使用零配置的 hashing embedding 和持久化 USearch 索引，适合跑通流程和单元测试。使用真实语义向量时：
 
 ```powershell
 $env:CODEATLAS_EMBEDDING_PROVIDER = "openai"
@@ -66,7 +67,7 @@ Repository
 Language detection ──▶ Tree-sitter / symbol-aware chunking
    │
    ├──▶ SQLite FTS5 (BM25)
-   └──▶ Embedding store (exact cosine in v0.1)
+   └──▶ Embedding store ──▶ persistent USearch/HNSW
    └──▶ Symbol + call graph
               │
 Query ────────┴──▶ Three-way RRF retrieval
@@ -107,4 +108,10 @@ ruff check .
 3. **结果可追溯**：所有上下文携带仓库相对路径和行号。
 4. **增量优先**：重复索引只处理新增、修改和删除的文件。
 5. **算法可替换**：Embedding、Chunker、Retriever 和生成模型均通过接口隔离。
+
+小型数据集可切换为精确余弦扫描，便于进行 ANN 召回率对照实验：
+
+```powershell
+$env:CODEATLAS_VECTOR_BACKEND = "exact"
+```
 

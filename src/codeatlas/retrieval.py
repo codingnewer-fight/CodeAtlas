@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import defaultdict
 from pathlib import Path
 
+from codeatlas.ann import PersistentVectorIndex
 from codeatlas.embeddings import Embedder
 from codeatlas.models import CodeChunk, SearchHit
 from codeatlas.storage import Storage
@@ -24,6 +25,7 @@ class HybridRetriever:
         vector_weight: float = 1.0,
         graph_weight: float = 0.7,
         rrf_k: int = 60,
+        vector_index: PersistentVectorIndex | None = None,
     ) -> None:
         self.storage = storage
         self.embedder = embedder
@@ -31,6 +33,7 @@ class HybridRetriever:
         self.vector_weight = vector_weight
         self.graph_weight = graph_weight
         self.rrf_k = rrf_k
+        self.vector_index = vector_index
 
     def search(self, repository: Path, query: str, *, top_k: int = 10) -> list[SearchHit]:
         if not query.strip():
@@ -39,12 +42,7 @@ class HybridRetriever:
         candidate_limit = max(50, top_k * 5)
         lexical = self.storage.lexical_search(repository_id, query, candidate_limit)
         query_vector = self.embedder.embed([query])[0]
-        all_chunks = self.storage.all_chunks(repository_id)
-        vector = sorted(
-            all_chunks,
-            key=lambda chunk: _dot(query_vector, chunk.embedding),
-            reverse=True,
-        )[:candidate_limit]
+        vector = self._vector_search(repository_id, query_vector, candidate_limit)
 
         scores: dict[str, float] = defaultdict(float)
         chunks: dict[str, CodeChunk] = {}
@@ -84,4 +82,20 @@ class HybridRetriever:
             )
             for chunk_id in ranked
         ]
+
+    def _vector_search(
+        self,
+        repository_id: int,
+        query_vector: tuple[float, ...],
+        limit: int,
+    ) -> list[CodeChunk]:
+        if self.vector_index is not None and self.vector_index.exists(repository_id):
+            keys = self.vector_index.search(repository_id, query_vector, limit)
+            return self.storage.chunks_by_vector_keys(repository_id, keys)
+        all_chunks = self.storage.all_chunks(repository_id)
+        return sorted(
+            all_chunks,
+            key=lambda chunk: _dot(query_vector, chunk.embedding),
+            reverse=True,
+        )[:limit]
 
