@@ -2,15 +2,16 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections import Counter
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 
-from codeatlas.ann import vector_key_for
+from codeatlas.ann import MAX_VECTOR_KEY, vector_key_for
 from codeatlas.models import CodeChunk, SymbolDefinition, SymbolEdge
 from codeatlas.text import fts_query, lexical_document
 
-CURRENT_INDEX_VERSION = 3
+CURRENT_INDEX_VERSION = 4
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -217,6 +218,16 @@ class Storage:
         definitions: Sequence[SymbolDefinition] = (),
         edges: Sequence[SymbolEdge] = (),
     ) -> None:
+        chunk_ids = [chunk.id for chunk in chunks]
+        if len(set(chunk_ids)) != len(chunk_ids):
+            duplicates = sorted(
+                chunk_id
+                for chunk_id, count in Counter(chunk_ids).items()
+                if count > 1
+            )
+            raise ValueError(
+                f"Duplicate chunk IDs generated for {relative_path}: {duplicates[:3]}"
+            )
         with self.connect() as connection:
             old_chunks = connection.execute(
                 "SELECT id FROM chunks WHERE repository_id = ? AND relative_path = ?",
@@ -237,6 +248,11 @@ class Storage:
             )
             file_id = int(cursor.lastrowid)
             for chunk in chunks:
+                vector_key = self._allocate_vector_key(
+                    connection,
+                    repository_id,
+                    chunk.id,
+                )
                 connection.execute(
                     """
                     INSERT INTO chunks(
@@ -256,7 +272,7 @@ class Storage:
                         chunk.end_line,
                         chunk.content,
                         chunk.content_hash,
-                        vector_key_for(chunk.id),
+                        vector_key,
                         json.dumps(chunk.embedding, separators=(",", ":")),
                     ),
                 )
@@ -271,7 +287,11 @@ class Storage:
                         lexical_document(chunk.content),
                     ),
                 )
-            for definition in definitions:
+            unique_definitions = {
+                (definition.qualified_name, definition.start_line): definition
+                for definition in definitions
+            }
+            for definition in unique_definitions.values():
                 chunk_id = next(
                     (
                         chunk.id
@@ -303,7 +323,7 @@ class Storage:
                         definition.end_line,
                     ),
                 )
-            for edge in edges:
+            for edge in dict.fromkeys(edges):
                 connection.execute(
                     """
                     INSERT INTO edges(
@@ -462,6 +482,43 @@ class Storage:
             ).fetchone()[0]
         return int(symbols), int(edges)
 
+    def language_counts(self, repository_id: int) -> dict[str, int]:
+        with self.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT language, COUNT(*) AS file_count
+                FROM files
+                WHERE repository_id = ?
+                GROUP BY language
+                ORDER BY language
+                """,
+                (repository_id,),
+            ).fetchall()
+        return {str(row["language"]): int(row["file_count"]) for row in rows}
+
+    @staticmethod
+    def _allocate_vector_key(
+        connection: sqlite3.Connection,
+        repository_id: int,
+        chunk_id: str,
+    ) -> int:
+        candidate = vector_key_for(chunk_id)
+        start = candidate
+        while True:
+            row = connection.execute(
+                """
+                SELECT id
+                FROM chunks
+                WHERE repository_id = ? AND vector_key = ?
+                """,
+                (repository_id, candidate),
+            ).fetchone()
+            if row is None:
+                return candidate
+            candidate = candidate + 1 if candidate < MAX_VECTOR_KEY else 1
+            if candidate == start:
+                raise RuntimeError("No free vector keys remain for repository")
+
     @staticmethod
     def _row_to_chunk(row: sqlite3.Row) -> CodeChunk:
         return CodeChunk(
@@ -475,5 +532,6 @@ class Storage:
             content=str(row["content"]),
             content_hash=str(row["content_hash"]),
             embedding=tuple(json.loads(row["embedding_json"])),
+            vector_key=int(row["vector_key"]),
         )
 

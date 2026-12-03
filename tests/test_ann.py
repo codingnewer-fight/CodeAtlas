@@ -2,6 +2,7 @@ from pathlib import Path
 
 from codeatlas.ann import PersistentVectorIndex, vector_key_for
 from codeatlas.models import CodeChunk
+from codeatlas.storage import Storage
 
 
 def make_chunk(chunk_id: str, embedding: tuple[float, ...]) -> CodeChunk:
@@ -34,4 +35,38 @@ def test_persistent_ann_add_search_remove(tmp_path: Path) -> None:
     assert updated.removed == 1
     assert updated.total == 1
     assert reopened.search(7, (0.0, 1.0, 0.0), 5) == [vector_key_for(second.id)]
+
+
+def test_storage_resolves_vector_key_collisions(tmp_path: Path) -> None:
+    storage = Storage(tmp_path / "index.db")
+    repository_id = storage.ensure_repository("repo", "test-embedding")
+    first = make_chunk("1" * 64, (1.0, 0.0))
+    second = make_chunk("9" + "1" * 63, (0.0, 1.0))
+    assert vector_key_for(first.id) == vector_key_for(second.id)
+
+    storage.replace_file(
+        repository_id=repository_id,
+        relative_path="first.py",
+        language="python",
+        content_hash="first",
+        size_bytes=1,
+        chunks=[first],
+    )
+    storage.replace_file(
+        repository_id=repository_id,
+        relative_path="second.py",
+        language="python",
+        content_hash="second",
+        size_bytes=1,
+        chunks=[second],
+    )
+
+    stored = storage.all_chunks(repository_id)
+    keys = {chunk.vector_key for chunk in stored}
+    assert len(keys) == 2
+    assert vector_key_for(first.id) in keys
+
+    index = PersistentVectorIndex(tmp_path / "vectors")
+    stats = index.sync(repository_id, stored)
+    assert stats.total == 2
 

@@ -16,6 +16,7 @@ class CodeChunk:
     content: str
     content_hash: str
     embedding: tuple[float, ...] = field(default_factory=tuple)
+    vector_key: int | None = None
 
     @property
     def citation(self) -> str:

@@ -113,6 +113,7 @@ def test_symbol_graph_links_callers_and_callees(tmp_path: Path) -> None:
     symbols, edges = storage.graph_counts(repository_id)
     assert symbols == 3
     assert edges >= 2
+    assert storage.language_counts(repository_id) == {"python": 2}
 
 
 def test_index_version_change_forces_rebuild(tmp_path: Path) -> None:

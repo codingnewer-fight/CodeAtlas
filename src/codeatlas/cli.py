@@ -9,7 +9,9 @@ import typer
 
 from codeatlas.evaluation import benchmark_ablation, compare_retrievers, evaluate
 from codeatlas.git_history import generate_git_history_cases, write_git_history_dataset
-from codeatlas.retrieval import HybridRetriever
+from codeatlas.repoprobe import DEFAULT_REPOPROBE_URL
+from codeatlas.repoprobe_benchmark import run_repoprobe_benchmark
+from codeatlas.retrieval import HybridRetriever, build_ablation_retrievers
 from codeatlas.runtime import build_runtime
 
 app = typer.Typer(no_args_is_help=True, help="CodeAtlas repository retrieval and Q&A")
@@ -171,25 +173,11 @@ def benchmark_ablation_command(
 ) -> None:
     """Compare BM25, vector, hybrid and graph-expanded hybrid retrieval."""
     runtime = build_runtime()
-    shared = {
-        "storage": runtime.storage,
-        "embedder": runtime.embedder,
-        "vector_index": runtime.vector_index,
-    }
-    retrievers = {
-        "bm25": HybridRetriever(
-            **shared,
-            enable_vector=False,
-            enable_graph=False,
-        ),
-        "vector": HybridRetriever(
-            **shared,
-            enable_lexical=False,
-            enable_graph=False,
-        ),
-        "hybrid": HybridRetriever(**shared, enable_graph=False),
-        "hybrid_graph": HybridRetriever(**shared),
-    }
+    retrievers = build_ablation_retrievers(
+        runtime.storage,
+        runtime.embedder,
+        vector_index=runtime.vector_index,
+    )
     result = benchmark_ablation(
         retrievers,
         repository,
@@ -198,6 +186,52 @@ def benchmark_ablation_command(
         split=split,
     )
     _emit_json(result.to_dict(include_cases=details), output)
+
+
+@app.command("benchmark-repoprobe")
+def benchmark_repoprobe_command(
+    repository: Annotated[
+        str, typer.Argument(help="RepoProbe repository name, for example adk-python")
+    ],
+    workspace: Annotated[Path, typer.Option("--workspace", file_okay=False)],
+    catalog: Annotated[
+        Path | None,
+        typer.Option("--catalog", exists=True, file_okay=False),
+    ] = None,
+    catalog_url: Annotated[str, typer.Option("--catalog-url")] = DEFAULT_REPOPROBE_URL,
+    max_commits: Annotated[int, typer.Option(min=1)] = 2000,
+    max_cases: Annotated[int, typer.Option(min=1)] = 300,
+    max_files: Annotated[int, typer.Option(min=1)] = 10,
+    top_k: Annotated[int, typer.Option(min=1, max=50)] = 10,
+    split: Annotated[str, typer.Option("--split")] = "test",
+    details: Annotated[bool, typer.Option("--details/--no-details")] = True,
+) -> None:
+    """Fetch a pinned RepoProbe repository and run a retrieval benchmark."""
+    result = run_repoprobe_benchmark(
+        repository,
+        workspace,
+        catalog_root=catalog,
+        catalog_url=catalog_url,
+        max_commits=max_commits,
+        max_cases=max_cases,
+        max_files=max_files,
+        top_k=top_k,
+        split=split,
+        include_details=details,
+        progress=lambda message: typer.echo(f"[CodeAtlas] {message}"),
+    )
+    _emit_json(
+        {
+            "repository": result.repository,
+            "configuration": result.configuration,
+            "cold_start": result.cold_start,
+            "scale": asdict(result.scale),
+            "git_dataset": result.git_dataset,
+            "repoprobe_questions": asdict(result.repoprobe_questions),
+            "paths": result.paths,
+        },
+        None,
+    )
 
 
 @app.command()

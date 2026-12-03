@@ -14,6 +14,7 @@ CodeAtlas 的目标不是把代码简单切块后丢进向量库，而是建立�
 - OpenAI 兼容 Embedding/Chat API
 - Git 历史 query-to-file 评测集生成
 - BM25、向量、混合和图扩展检索消融实验
+- RepoProbe 固定快照下载、问题集适配与一键检索基准
 - CLI、FastAPI 与离线评测共用同一检索内核
 
 当前已完成 `v0.3` 评测基础：索引、检索、代码图谱、问答和评测共用同一存储与运行时，并可从 Git 历史生成可追溯标注、运行检索消融实验。下一阶段是在真实大型仓库上构建持出测试集，再根据失败案例引入 Reranker。
@@ -103,11 +104,19 @@ codeatlas generate-git-dataset --repo "D:\path\to\repository" `
 codeatlas benchmark-ablation datasets\git-history.jsonl `
   --repo "D:\path\to\repository" --split test --top-k 10 `
   --output reports\ablation-test.json
+
+codeatlas benchmark-repoprobe adk-python `
+  --workspace "D:\benchmarks\CodeAtlas" `
+  --max-cases 300 --top-k 10
 ```
 
 输出 Hit Rate@K、Recall@K、MRR、nDCG@K、P50/P95 延迟和逐查询失败详情。`benchmark-ann` 对比 HNSW 与精确余弦检索；`benchmark-ablation` 使用相同标注对比 BM25、向量、两路混合和图扩展混合检索。
 
 Git 历史标注是可扩展的弱监督数据，不等同于人工审核的 Issue-to-File 测试集。正式实验前应审核测试集，并记录被索引的 Git 快照，详见 [docs/EVALUATION.md](docs/EVALUATION.md)。
+
+RepoProbe 一键基准的工作区结构、固定 commit 策略和结果解读见 [docs/REPOPROBE.md](docs/REPOPROBE.md)。目标仓库、索引和数据集不提交到 CodeAtlas 源码仓库。
+
+首次真实仓库运行见 [google/adk-python pilot benchmark](docs/benchmarks/ADK_PILOT.md)。该报告明确保留了弱标注和小测试集限制，不将 pilot 数字当作正式结论。
 
 ## 4. 开发与验证
 

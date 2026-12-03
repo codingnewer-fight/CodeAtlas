@@ -9,10 +9,13 @@ from usearch.index import Index
 
 from codeatlas.models import CodeChunk
 
+MAX_VECTOR_KEY = (1 << 63) - 1
+
 
 def vector_key_for(chunk_id: str) -> int:
     """Map a SHA-256 chunk ID into SQLite/USearch's positive 63-bit key space."""
-    return int(chunk_id[:15], 16)
+    key = int(chunk_id[:16], 16) & MAX_VECTOR_KEY
+    return key or 1
 
 
 @dataclass(slots=True, frozen=True)
@@ -46,7 +49,12 @@ class PersistentVectorIndex:
             raise ValueError("Cannot build an ANN index from mixed embedding dimensions")
 
         index = self._load_or_create(path, dimensions)
-        desired = {vector_key_for(chunk.id): chunk for chunk in indexed_chunks}
+        desired = {
+            chunk.vector_key
+            if chunk.vector_key is not None
+            else vector_key_for(chunk.id): chunk
+            for chunk in indexed_chunks
+        }
         if len(desired) != len(indexed_chunks):
             raise ValueError("Vector key collision detected; rebuild with a wider key mapping")
 

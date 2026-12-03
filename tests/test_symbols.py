@@ -36,3 +36,17 @@ def test_typescript_and_java_are_supported() -> None:
     assert any(definition.name == "parseUser" for definition in ts_structure.definitions)
     assert any(definition.name == "loadUser" for definition in java_structure.definitions)
 
+
+def test_structure_output_has_unique_database_identities() -> None:
+    structure = analyze_source(
+        "function run() { return helper(); }\n",
+        "javascript",
+    )
+
+    definition_keys = {
+        (definition.qualified_name, definition.start_line)
+        for definition in structure.definitions
+    }
+    assert len(definition_keys) == len(structure.definitions)
+    assert len(set(structure.edges)) == len(structure.edges)
+

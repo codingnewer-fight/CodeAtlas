@@ -28,6 +28,8 @@
 
 - [x] Git-history query-to-file weak-label generator with temporal splits
 - [x] BM25/vector/hybrid/graph ablation runner with unified metrics
+- [x] RepoProbe catalog adapter, pinned repository fetch and one-command benchmark
+- [ ] RepoProbe agent-contract answers and checklist scoring
 - [ ] Hard-negative mining from real repository queries
 - [ ] Code retrieval model fine-tuning
 - [ ] Query rewriting and multi-query retrieval ablations

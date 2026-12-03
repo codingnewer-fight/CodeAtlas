@@ -87,6 +87,22 @@ class ParsedStructure:
     has_errors: bool = False
 
 
+def _unique_definitions(
+    definitions: list[SymbolDefinition],
+) -> tuple[SymbolDefinition, ...]:
+    unique: dict[tuple[str, int], SymbolDefinition] = {}
+    for definition in definitions:
+        unique.setdefault(
+            (definition.qualified_name, definition.start_line),
+            definition,
+        )
+    return tuple(unique.values())
+
+
+def _unique_edges(edges: list[SymbolEdge]) -> tuple[SymbolEdge, ...]:
+    return tuple(dict.fromkeys(edges))
+
+
 def _language_capsule(language: str) -> Any:
     if language == "python":
         import tree_sitter_python
@@ -215,8 +231,8 @@ def analyze_source(source_text: str, language: str) -> ParsedStructure:
 
     visit(tree.root_node, (), "<module>")
     return ParsedStructure(
-        definitions=tuple(definitions),
-        edges=tuple(edges),
+        definitions=_unique_definitions(definitions),
+        edges=_unique_edges(edges),
         has_errors=tree.root_node.has_error,
     )
 

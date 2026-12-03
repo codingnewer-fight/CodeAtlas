@@ -19,6 +19,13 @@ SYMBOL_PATTERNS = [
 ]
 
 
+def _deduplicate_chunks(chunks: Iterable[CodeChunk]) -> list[CodeChunk]:
+    unique: dict[str, CodeChunk] = {}
+    for chunk in chunks:
+        unique.setdefault(chunk.id, chunk)
+    return list(unique.values())
+
+
 def _chunk_id(path: str, start_line: int, end_line: int, content: str) -> tuple[str, str]:
     content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
     raw = f"{path}:{start_line}:{end_line}:{content_hash}".encode()
@@ -162,7 +169,7 @@ def chunk_source(
                 overlap=overlap,
             )
         )
-        return chunks
+        return _deduplicate_chunks(chunks)
 
     first_start = regions[0][0]
     if first_start > 1 and any(line.strip() for line in lines[: first_start - 1]):
@@ -192,5 +199,5 @@ def chunk_source(
                 overlap=overlap,
             )
         )
-    return chunks
+    return _deduplicate_chunks(chunks)
 

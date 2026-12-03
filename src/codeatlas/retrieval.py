@@ -115,3 +115,30 @@ class HybridRetriever:
             reverse=True,
         )[:limit]
 
+
+def build_ablation_retrievers(
+    storage: Storage,
+    embedder: Embedder,
+    *,
+    vector_index: PersistentVectorIndex | None,
+) -> dict[str, HybridRetriever]:
+    shared = {
+        "storage": storage,
+        "embedder": embedder,
+        "vector_index": vector_index,
+    }
+    return {
+        "bm25": HybridRetriever(
+            **shared,
+            enable_vector=False,
+            enable_graph=False,
+        ),
+        "vector": HybridRetriever(
+            **shared,
+            enable_lexical=False,
+            enable_graph=False,
+        ),
+        "hybrid": HybridRetriever(**shared, enable_graph=False),
+        "hybrid_graph": HybridRetriever(**shared),
+    }
+
