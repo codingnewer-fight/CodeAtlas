@@ -4,11 +4,12 @@ import json
 import math
 import statistics
 import time
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Protocol
 
 from codeatlas.models import SearchHit
-from codeatlas.retrieval import HybridRetriever
 
 
 @dataclass(slots=True, frozen=True)
@@ -16,6 +17,9 @@ class EvaluationCase:
     query: str
     relevant_files: tuple[str, ...] = ()
     relevant_symbols: tuple[str, ...] = ()
+    case_id: str = ""
+    split: str = ""
+    commit: str = ""
 
     @property
     def labels(self) -> set[str]:
@@ -27,6 +31,9 @@ class EvaluationCase:
 @dataclass(slots=True, frozen=True)
 class QueryResult:
     query: str
+    case_id: str
+    split: str
+    commit: str
     hit: bool
     recall_at_k: float
     reciprocal_rank: float
@@ -82,7 +89,36 @@ class RetrieverComparison:
         }
 
 
-def load_cases(dataset_path: Path) -> list[EvaluationCase]:
+@dataclass(slots=True, frozen=True)
+class AblationResult:
+    repository: str
+    dataset: str
+    top_k: int
+    baseline: str
+    split: str | None
+    variants: dict[str, EvaluationResult]
+    deltas_vs_baseline: dict[str, dict[str, float]]
+
+    def to_dict(self, *, include_cases: bool = False) -> dict[str, object]:
+        return {
+            "repository": self.repository,
+            "dataset": self.dataset,
+            "top_k": self.top_k,
+            "baseline": self.baseline,
+            "split": self.split,
+            "variants": {
+                name: result.to_dict(include_cases=include_cases)
+                for name, result in self.variants.items()
+            },
+            "deltas_vs_baseline": self.deltas_vs_baseline,
+        }
+
+
+class Retriever(Protocol):
+    def search(self, repository: Path, query: str, *, top_k: int) -> list[SearchHit]: ...
+
+
+def load_cases(dataset_path: Path, *, split: str | None = None) -> list[EvaluationCase]:
     cases: list[EvaluationCase] = []
     for line_number, line in enumerate(
         dataset_path.read_text(encoding="utf-8").splitlines(), start=1
@@ -94,6 +130,9 @@ def load_cases(dataset_path: Path) -> list[EvaluationCase]:
         except json.JSONDecodeError as error:
             raise ValueError(f"Invalid JSON on line {line_number}: {error.msg}") from error
         query = str(row.get("query", "")).strip()
+        row_split = str(row.get("split", "")).strip()
+        if split is not None and row_split != split:
+            continue
         relevant_files = tuple(
             Path(path).as_posix() for path in row.get("relevant_files", [])
         )
@@ -109,8 +148,13 @@ def load_cases(dataset_path: Path) -> list[EvaluationCase]:
                 query=query,
                 relevant_files=relevant_files,
                 relevant_symbols=relevant_symbols,
+                case_id=str(row.get("id", row.get("commit", ""))),
+                split=row_split,
+                commit=str(row.get("commit", "")),
             )
         )
+    if split is not None and not cases:
+        raise ValueError(f"Dataset contains no cases for split: {split}")
     return cases
 
 
@@ -158,6 +202,9 @@ def _score_query(
     ideal_gain = sum(1.0 / math.log2(rank + 1) for rank in range(1, ideal_relevant + 1))
     return QueryResult(
         query=case.query,
+        case_id=case.case_id,
+        split=case.split,
+        commit=case.commit,
         hit=first_relevant_rank is not None,
         recall_at_k=recall,
         reciprocal_rank=1.0 / first_relevant_rank if first_relevant_rank else 0.0,
@@ -170,7 +217,7 @@ def _score_query(
 
 
 def evaluate_cases(
-    retriever: HybridRetriever,
+    retriever: Retriever,
     repository: Path,
     cases: list[EvaluationCase],
     *,
@@ -216,29 +263,31 @@ def evaluate_cases(
 
 
 def evaluate(
-    retriever: HybridRetriever,
+    retriever: Retriever,
     repository: Path,
     dataset_path: Path,
     *,
     top_k: int,
+    split: str | None = None,
 ) -> EvaluationResult:
     return evaluate_cases(
         retriever,
         repository,
-        load_cases(dataset_path),
+        load_cases(dataset_path, split=split),
         top_k=top_k,
     )
 
 
 def compare_retrievers(
-    exact: HybridRetriever,
-    ann: HybridRetriever,
+    exact: Retriever,
+    ann: Retriever,
     repository: Path,
     dataset_path: Path,
     *,
     top_k: int,
+    split: str | None = None,
 ) -> RetrieverComparison:
-    cases = load_cases(dataset_path)
+    cases = load_cases(dataset_path, split=split)
     exact_result = evaluate_cases(exact, repository, cases, top_k=top_k)
     ann_result = evaluate_cases(ann, repository, cases, top_k=top_k)
     overlaps: list[float] = []
@@ -260,4 +309,41 @@ def compare_retrievers(
             if ann_result.latency_mean_ms
             else 0.0
         ),
+    )
+
+
+def benchmark_ablation(
+    retrievers: Mapping[str, Retriever],
+    repository: Path,
+    dataset_path: Path,
+    *,
+    top_k: int,
+    baseline: str = "bm25",
+    split: str | None = None,
+) -> AblationResult:
+    if baseline not in retrievers:
+        raise ValueError(f"Unknown baseline retriever: {baseline}")
+    cases = load_cases(dataset_path, split=split)
+    variants = {
+        name: evaluate_cases(retriever, repository, cases, top_k=top_k)
+        for name, retriever in retrievers.items()
+    }
+    reference = variants[baseline]
+    deltas: dict[str, dict[str, float]] = {}
+    for name, result in variants.items():
+        deltas[name] = {
+            "hit_rate_at_k": result.hit_rate_at_k - reference.hit_rate_at_k,
+            "recall_at_k": result.recall_at_k - reference.recall_at_k,
+            "mrr": result.mrr - reference.mrr,
+            "ndcg_at_k": result.ndcg_at_k - reference.ndcg_at_k,
+            "latency_mean_ms": result.latency_mean_ms - reference.latency_mean_ms,
+        }
+    return AblationResult(
+        repository=str(repository.resolve()),
+        dataset=str(dataset_path.resolve()),
+        top_k=top_k,
+        baseline=baseline,
+        split=split,
+        variants=variants,
+        deltas_vs_baseline=deltas,
     )

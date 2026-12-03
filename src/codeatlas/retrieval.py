@@ -26,6 +26,9 @@ class HybridRetriever:
         graph_weight: float = 0.7,
         rrf_k: int = 60,
         vector_index: PersistentVectorIndex | None = None,
+        enable_lexical: bool = True,
+        enable_vector: bool = True,
+        enable_graph: bool = True,
     ) -> None:
         self.storage = storage
         self.embedder = embedder
@@ -34,15 +37,26 @@ class HybridRetriever:
         self.graph_weight = graph_weight
         self.rrf_k = rrf_k
         self.vector_index = vector_index
+        self.enable_lexical = enable_lexical
+        self.enable_vector = enable_vector
+        self.enable_graph = enable_graph
+        if not enable_lexical and not enable_vector:
+            raise ValueError("At least one seed retriever must be enabled")
 
     def search(self, repository: Path, query: str, *, top_k: int = 10) -> list[SearchHit]:
         if not query.strip():
             return []
         repository_id = self.storage.repository_id(str(repository.resolve()))
         candidate_limit = max(50, top_k * 5)
-        lexical = self.storage.lexical_search(repository_id, query, candidate_limit)
-        query_vector = self.embedder.embed([query])[0]
-        vector = self._vector_search(repository_id, query_vector, candidate_limit)
+        lexical = (
+            self.storage.lexical_search(repository_id, query, candidate_limit)
+            if self.enable_lexical
+            else []
+        )
+        vector = []
+        if self.enable_vector:
+            query_vector = self.embedder.embed([query])[0]
+            vector = self._vector_search(repository_id, query_vector, candidate_limit)
 
         scores: dict[str, float] = defaultdict(float)
         chunks: dict[str, CodeChunk] = {}
@@ -59,13 +73,15 @@ class HybridRetriever:
             vector_ranks[chunk.id] = rank
             scores[chunk.id] += self.vector_weight / (self.rrf_k + rank)
 
-        seed_ids = [chunk.id for chunk in lexical[:10]]
-        seed_ids.extend(chunk.id for chunk in vector[:10])
-        graph = self.storage.graph_neighbors(
-            repository_id,
-            list(dict.fromkeys(seed_ids)),
-            limit=candidate_limit,
-        )
+        graph = []
+        if self.enable_graph:
+            seed_ids = [chunk.id for chunk in lexical[:10]]
+            seed_ids.extend(chunk.id for chunk in vector[:10])
+            graph = self.storage.graph_neighbors(
+                repository_id,
+                list(dict.fromkeys(seed_ids)),
+                limit=candidate_limit,
+            )
         for rank, chunk in enumerate(graph, start=1):
             chunks[chunk.id] = chunk
             graph_ranks[chunk.id] = rank

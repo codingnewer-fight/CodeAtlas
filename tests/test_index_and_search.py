@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from pathlib import Path
 
 from codeatlas.ann import PersistentVectorIndex
@@ -5,6 +6,20 @@ from codeatlas.embeddings import HashingEmbedder
 from codeatlas.indexer import RepositoryIndexer
 from codeatlas.retrieval import HybridRetriever
 from codeatlas.storage import Storage
+
+
+class CountingEmbedder:
+    def __init__(self) -> None:
+        self.delegate = HashingEmbedder()
+        self.calls = 0
+
+    @property
+    def identity(self) -> str:
+        return self.delegate.identity
+
+    def embed(self, texts: Sequence[str]) -> list[tuple[float, ...]]:
+        self.calls += 1
+        return self.delegate.embed(texts)
 
 
 def test_index_search_and_incremental_update(tmp_path: Path) -> None:
@@ -137,4 +152,38 @@ def test_indexer_persists_ann_and_retriever_uses_it(tmp_path: Path) -> None:
     retriever = HybridRetriever(storage, embedder, vector_index=vectors)
     hits = retriever.search(repository, "distributed cache eviction", top_k=3)
     assert hits[0].chunk.relative_path == "cache.py"
+
+
+def test_ablation_modes_skip_disabled_retrieval_work(tmp_path: Path) -> None:
+    repository = tmp_path / "repo"
+    repository.mkdir()
+    (repository / "auth.py").write_text(
+        "def refresh_token():\n    return retry_authentication()\n",
+        encoding="utf-8",
+    )
+    storage = Storage(tmp_path / "index.db")
+    RepositoryIndexer(storage, HashingEmbedder()).index(repository)
+    embedder = CountingEmbedder()
+
+    bm25 = HybridRetriever(
+        storage,
+        embedder,
+        enable_vector=False,
+        enable_graph=False,
+    )
+    lexical_hits = bm25.search(repository, "refresh token", top_k=1)
+    assert embedder.calls == 0
+    assert lexical_hits[0].lexical_rank == 1
+    assert lexical_hits[0].vector_rank is None
+
+    vector = HybridRetriever(
+        storage,
+        embedder,
+        enable_lexical=False,
+        enable_graph=False,
+    )
+    vector_hits = vector.search(repository, "refresh token", top_k=1)
+    assert embedder.calls == 1
+    assert vector_hits[0].lexical_rank is None
+    assert vector_hits[0].vector_rank == 1
 

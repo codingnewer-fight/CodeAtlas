@@ -12,9 +12,11 @@ CodeAtlas 的目标不是把代码简单切块后丢进向量库，而是建立�
 - 基于文件内容哈希的增量索引与删除同步
 - 文件路径和行号级引用
 - OpenAI 兼容 Embedding/Chat API
+- Git 历史 query-to-file 评测集生成
+- BM25、向量、混合和图扩展检索消融实验
 - CLI、FastAPI 与离线评测共用同一检索内核
 
-当前版本已经完成 `v0.2` 的结构检索与持久化 ANN 基础：索引、检索、代码图谱、问答和评测共用同一存储与运行时。下一阶段将重点加入 Reranker、ANN 对照实验和真实大型仓库评测。
+当前已完成 `v0.3` 评测基础：索引、检索、代码图谱、问答和评测共用同一存储与运行时，并可从 Git 历史生成可追溯标注、运行检索消融实验。下一阶段是在真实大型仓库上构建持出测试集，再根据失败案例引入 Reranker。
 
 ## 1. 快速开始
 
@@ -94,9 +96,18 @@ codeatlas evaluate examples/eval.sample.jsonl --repo "D:\path\to\repository" `
 
 codeatlas benchmark-ann examples/eval.sample.jsonl --repo "D:\path\to\repository" `
   --top-k 10 --output reports\ann-vs-exact.json
+
+codeatlas generate-git-dataset --repo "D:\path\to\repository" `
+  --output datasets\git-history.jsonl --max-cases 200
+
+codeatlas benchmark-ablation datasets\git-history.jsonl `
+  --repo "D:\path\to\repository" --split test --top-k 10 `
+  --output reports\ablation-test.json
 ```
 
-输出 Hit Rate@K、Recall@K、MRR、nDCG@K、P50/P95延迟和逐查询失败详情；`benchmark-ann`使用相同数据对比HNSW与精确余弦检索。
+输出 Hit Rate@K、Recall@K、MRR、nDCG@K、P50/P95 延迟和逐查询失败详情。`benchmark-ann` 对比 HNSW 与精确余弦检索；`benchmark-ablation` 使用相同标注对比 BM25、向量、两路混合和图扩展混合检索。
+
+Git 历史标注是可扩展的弱监督数据，不等同于人工审核的 Issue-to-File 测试集。正式实验前应审核测试集，并记录被索引的 Git 快照，详见 [docs/EVALUATION.md](docs/EVALUATION.md)。
 
 ## 4. 开发与验证
 

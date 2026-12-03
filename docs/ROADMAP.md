@@ -26,9 +26,11 @@
 
 ## v0.3 - Algorithm experiments
 
+- [x] Git-history query-to-file weak-label generator with temporal splits
+- [x] BM25/vector/hybrid/graph ablation runner with unified metrics
 - [ ] Hard-negative mining from real repository queries
 - [ ] Code retrieval model fine-tuning
 - [ ] Query rewriting and multi-query retrieval ablations
-- [ ] Repo-level benchmark with Recall@K, MRR, nDCG and latency
+- [ ] Reviewed large-repository benchmark with Recall@K, MRR, nDCG and latency
 - [ ] Automatic failure taxonomy and trace viewer
 

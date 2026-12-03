@@ -4,6 +4,7 @@ import pytest
 
 from codeatlas.evaluation import (
     EvaluationCase,
+    benchmark_ablation,
     compare_retrievers,
     evaluate_cases,
     load_cases,
@@ -108,4 +109,31 @@ def test_ndcg_counts_each_relevance_label_once() -> None:
 
     assert result.ndcg_at_k == 1.0
     assert result.recall_at_k == 1.0
+
+
+def test_ablation_reports_metric_deltas_from_bm25(tmp_path: Path) -> None:
+    dataset = tmp_path / "evaluation.jsonl"
+    dataset.write_text(
+        '{"query":"q","relevant_files":["a.py"],"split":"test"}\n',
+        encoding="utf-8",
+    )
+    retrievers = {
+        "bm25": FakeRetriever({"q": [hit("x", "x.py", "noise")]}),
+        "vector": FakeRetriever({"q": [hit("a", "a.py", "A.run")]}),
+        "hybrid": FakeRetriever({"q": [hit("a", "a.py", "A.run")]}),
+        "hybrid_graph": FakeRetriever({"q": [hit("a", "a.py", "A.run")]}),
+    }
+
+    result = benchmark_ablation(
+        retrievers,
+        Path("."),
+        dataset,
+        top_k=1,
+        split="test",
+    )
+
+    assert result.variants["bm25"].hit_rate_at_k == 0.0
+    assert result.variants["hybrid_graph"].hit_rate_at_k == 1.0
+    assert result.deltas_vs_baseline["hybrid_graph"]["recall_at_k"] == 1.0
+    assert result.split == "test"
 

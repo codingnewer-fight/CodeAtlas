@@ -38,6 +38,58 @@ codeatlas benchmark-ann benchmark.jsonl --repo D:\repo --top-k 10 `
 
 The ANN comparison runs the same hybrid retriever twice. The only changed component is vector candidate generation: persisted USearch/HNSW versus exact cosine scanning. It reports metric deltas, Top-K result overlap and latency speedup.
 
+## Git-history dataset generation
+
+CodeAtlas can turn non-merge commits into weak query-to-file labels. The cleaned commit message becomes the query and changed code files become relevance labels:
+
+```powershell
+codeatlas generate-git-dataset --repo D:\repo `
+  --output datasets\git-history.jsonl `
+  --max-commits 2000 --max-cases 300 --max-files 10
+```
+
+Each row records `commit`, `parent`, `committed_at` and a chronological `train`, `validation` or `test` split. By default the generator:
+
+- skips merge and root commits;
+- excludes documentation/configuration changes and unsupported languages;
+- keeps only paths that exist in the checked-out snapshot;
+- rejects commits with too few/many changed code files;
+- removes common Git trailers and rejects queries that reveal a changed filename.
+
+Use `--since`, `--until` and `--revision` to bound history. Relax `--existing-only` or `--exclude-path-leaks` only for explicit error analysis, not for headline results.
+
+Commit-derived labels are weak supervision: a changed file is not always relevant to the intent, and a relevant file may be unchanged. Manually review the held-out test split before reporting results.
+
+## Retrieval ablations
+
+Run all retrieval variants against exactly the same cases:
+
+```powershell
+codeatlas benchmark-ablation datasets\git-history.jsonl --repo D:\repo `
+  --split test --top-k 10 --details `
+  --output reports\ablation-test.json
+```
+
+The report compares:
+
+- `bm25`: FTS5 lexical retrieval only;
+- `vector`: vector retrieval only;
+- `hybrid`: BM25 + vector weighted RRF;
+- `hybrid_graph`: BM25 + vector + call-graph expansion.
+
+Disabled components are not executed, so latency comparisons do not include hidden embedding or graph work. The report includes absolute metrics for every variant and deltas against BM25.
+
+## Snapshot and leakage rules
+
+Evaluating historical queries against the current checkout is useful for pipeline validation but can leak post-change code into the index. It must not be presented as a temporal benchmark.
+
+For a rigorous result, record the indexed commit and use one of these protocols:
+
+1. **Frozen-snapshot benchmark:** choose one repository snapshot, collect only later issue/commit queries whose relevant paths already existed at that snapshot, then manually review labels.
+2. **Per-change temporal benchmark:** index each row's `parent` commit and evaluate that query before the change. This is stronger but much more expensive.
+
+The current generator preserves `parent` precisely so a future snapshot runner can implement the second protocol.
+
 ## Benchmark discipline
 
 1. Build labels before tuning retrieval weights.
@@ -45,4 +97,6 @@ The ANN comparison runs the same hybrid retriever twice. The only changed compon
 3. Report repository commit, file count, chunk count, language distribution and hardware.
 4. Report failures, not only averages; ambiguous labels should be reviewed or removed.
 5. Never present the bundled smoke dataset as a large-repository benchmark.
+6. Do not report metrics from the same split used to choose RRF weights or filters.
+7. Treat generated commit labels as candidates until the held-out set is reviewed.
 
