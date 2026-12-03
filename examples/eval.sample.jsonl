@@ -1,4 +1,4 @@
 {"query":"where is the repository indexed", "relevant_files":["src/codeatlas/storage.py", "src/codeatlas/indexer.py"]}
-{"query":"hybrid lexical and vector retrieval", "relevant_files":["src/codeatlas/retrieval.py"]}
-{"query":"OpenAI compatible embeddings", "relevant_files":["src/codeatlas/embeddings.py"]}
+{"query":"hybrid lexical vector and graph retrieval", "relevant_files":["src/codeatlas/retrieval.py"], "relevant_symbols":["HybridRetriever.search"]}
+{"query":"OpenAI compatible embeddings", "relevant_files":["src/codeatlas/embeddings.py"], "relevant_symbols":["OpenAICompatibleEmbedder"]}
 

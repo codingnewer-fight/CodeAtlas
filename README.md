@@ -76,23 +76,27 @@ Query ────────┴──▶ Three-way RRF retrieval
                          └──▶ Context builder ─▶ LLM ─▶ grounded answer
 ```
 
-详细设计见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，后续计划见 [docs/ROADMAP.md](docs/ROADMAP.md)。
+详细设计见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，评测规范见 [docs/EVALUATION.md](docs/EVALUATION.md)，后续计划见 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 ## 3. 离线评测
 
-数据集为 JSONL，每行包含查询和相关文件：
+数据集为 JSONL，每行包含查询以及相关文件或符号：
 
 ```json
-{"query":"token refresh retry", "relevant_files":["src/auth/refresh.py"]}
+{"query":"token refresh retry", "relevant_files":["src/auth/refresh.py"], "relevant_symbols":["TokenService.refresh"]}
 ```
 
 运行：
 
 ```powershell
-codeatlas evaluate examples/eval.sample.jsonl --repo "D:\path\to\repository" --top-k 10
+codeatlas evaluate examples/eval.sample.jsonl --repo "D:\path\to\repository" `
+  --top-k 10 --details --output reports\evaluation.json
+
+codeatlas benchmark-ann examples/eval.sample.jsonl --repo "D:\path\to\repository" `
+  --top-k 10 --output reports\ann-vs-exact.json
 ```
 
-输出 Recall@K、MRR、命中数和 P50/P95 检索延迟。后续会加入 nDCG、行级标注和分语言统计。
+输出 Hit Rate@K、Recall@K、MRR、nDCG@K、P50/P95延迟和逐查询失败详情；`benchmark-ann`使用相同数据对比HNSW与精确余弦检索。
 
 ## 4. 开发与验证
 

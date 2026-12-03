@@ -1,25 +1,117 @@
 from __future__ import annotations
 
 import json
+import math
 import statistics
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from codeatlas.models import SearchHit
 from codeatlas.retrieval import HybridRetriever
 
 
 @dataclass(slots=True, frozen=True)
+class EvaluationCase:
+    query: str
+    relevant_files: tuple[str, ...] = ()
+    relevant_symbols: tuple[str, ...] = ()
+
+    @property
+    def labels(self) -> set[str]:
+        labels = {f"file:{path}" for path in self.relevant_files}
+        labels.update(f"symbol:{symbol}" for symbol in self.relevant_symbols)
+        return labels
+
+
+@dataclass(slots=True, frozen=True)
+class QueryResult:
+    query: str
+    hit: bool
+    recall_at_k: float
+    reciprocal_rank: float
+    ndcg_at_k: float
+    latency_ms: float
+    matched_labels: tuple[str, ...]
+    retrieved_chunk_ids: tuple[str, ...]
+    retrieved_citations: tuple[str, ...]
+
+
+@dataclass(slots=True, frozen=True)
 class EvaluationResult:
+    top_k: int
     queries: int
     hits: int
+    hit_rate_at_k: float
     recall_at_k: float
     mrr: float
+    ndcg_at_k: float
+    latency_mean_ms: float
     latency_p50_ms: float
     latency_p95_ms: float
+    cases: tuple[QueryResult, ...]
 
-    def to_dict(self) -> dict[str, int | float]:
-        return asdict(self)
+    def to_dict(self, *, include_cases: bool = True) -> dict[str, object]:
+        payload = asdict(self)
+        if not include_cases:
+            payload.pop("cases", None)
+        return payload
+
+
+@dataclass(slots=True, frozen=True)
+class RetrieverComparison:
+    top_k: int
+    exact: EvaluationResult
+    ann: EvaluationResult
+    top_k_overlap: float
+    recall_delta: float
+    mrr_delta: float
+    ndcg_delta: float
+    latency_speedup: float
+
+    def to_dict(self, *, include_cases: bool = False) -> dict[str, object]:
+        return {
+            "top_k": self.top_k,
+            "exact": self.exact.to_dict(include_cases=include_cases),
+            "ann": self.ann.to_dict(include_cases=include_cases),
+            "top_k_overlap": self.top_k_overlap,
+            "recall_delta": self.recall_delta,
+            "mrr_delta": self.mrr_delta,
+            "ndcg_delta": self.ndcg_delta,
+            "latency_speedup": self.latency_speedup,
+        }
+
+
+def load_cases(dataset_path: Path) -> list[EvaluationCase]:
+    cases: list[EvaluationCase] = []
+    for line_number, line in enumerate(
+        dataset_path.read_text(encoding="utf-8").splitlines(), start=1
+    ):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError as error:
+            raise ValueError(f"Invalid JSON on line {line_number}: {error.msg}") from error
+        query = str(row.get("query", "")).strip()
+        relevant_files = tuple(
+            Path(path).as_posix() for path in row.get("relevant_files", [])
+        )
+        relevant_symbols = tuple(str(symbol) for symbol in row.get("relevant_symbols", []))
+        if not query:
+            raise ValueError(f"Missing query on line {line_number}")
+        if not relevant_files and not relevant_symbols:
+            raise ValueError(
+                f"Line {line_number} needs relevant_files or relevant_symbols"
+            )
+        cases.append(
+            EvaluationCase(
+                query=query,
+                relevant_files=relevant_files,
+                relevant_symbols=relevant_symbols,
+            )
+        )
+    return cases
 
 
 def _percentile(values: list[float], percentile: float) -> float:
@@ -30,6 +122,99 @@ def _percentile(values: list[float], percentile: float) -> float:
     return ordered[index]
 
 
+def _labels_for_hit(hit: SearchHit, case: EvaluationCase) -> set[str]:
+    labels: set[str] = set()
+    if hit.chunk.relative_path in case.relevant_files:
+        labels.add(f"file:{hit.chunk.relative_path}")
+    if hit.chunk.symbol in case.relevant_symbols:
+        labels.add(f"symbol:{hit.chunk.symbol}")
+    return labels
+
+
+def _score_query(
+    case: EvaluationCase,
+    results: list[SearchHit],
+    *,
+    top_k: int,
+    latency_ms: float,
+) -> QueryResult:
+    matched: set[str] = set()
+    relevance: list[int] = []
+    first_relevant_rank: int | None = None
+    for rank, hit in enumerate(results[:top_k], start=1):
+        labels = _labels_for_hit(hit, case)
+        new_labels = labels - matched
+        relevance.append(1 if new_labels else 0)
+        if new_labels and first_relevant_rank is None:
+            first_relevant_rank = rank
+        matched.update(new_labels)
+
+    recall = len(matched) / len(case.labels)
+    discounted_gain = sum(
+        relevant / math.log2(rank + 1)
+        for rank, relevant in enumerate(relevance, start=1)
+    )
+    ideal_relevant = min(len(case.labels), top_k)
+    ideal_gain = sum(1.0 / math.log2(rank + 1) for rank in range(1, ideal_relevant + 1))
+    return QueryResult(
+        query=case.query,
+        hit=first_relevant_rank is not None,
+        recall_at_k=recall,
+        reciprocal_rank=1.0 / first_relevant_rank if first_relevant_rank else 0.0,
+        ndcg_at_k=discounted_gain / ideal_gain if ideal_gain else 0.0,
+        latency_ms=latency_ms,
+        matched_labels=tuple(sorted(matched)),
+        retrieved_chunk_ids=tuple(hit.chunk.id for hit in results[:top_k]),
+        retrieved_citations=tuple(hit.chunk.citation for hit in results[:top_k]),
+    )
+
+
+def evaluate_cases(
+    retriever: HybridRetriever,
+    repository: Path,
+    cases: list[EvaluationCase],
+    *,
+    top_k: int,
+) -> EvaluationResult:
+    query_results: list[QueryResult] = []
+    for case in cases:
+        started = time.perf_counter()
+        results = retriever.search(repository, case.query, top_k=top_k)
+        latency_ms = (time.perf_counter() - started) * 1000
+        query_results.append(
+            _score_query(case, results, top_k=top_k, latency_ms=latency_ms)
+        )
+
+    count = len(query_results)
+    latencies = [result.latency_ms for result in query_results]
+    hits = sum(result.hit for result in query_results)
+    return EvaluationResult(
+        top_k=top_k,
+        queries=count,
+        hits=hits,
+        hit_rate_at_k=hits / count if count else 0.0,
+        recall_at_k=(
+            statistics.fmean(result.recall_at_k for result in query_results)
+            if query_results
+            else 0.0
+        ),
+        mrr=(
+            statistics.fmean(result.reciprocal_rank for result in query_results)
+            if query_results
+            else 0.0
+        ),
+        ndcg_at_k=(
+            statistics.fmean(result.ndcg_at_k for result in query_results)
+            if query_results
+            else 0.0
+        ),
+        latency_mean_ms=statistics.fmean(latencies) if latencies else 0.0,
+        latency_p50_ms=_percentile(latencies, 0.50),
+        latency_p95_ms=_percentile(latencies, 0.95),
+        cases=tuple(query_results),
+    )
+
+
 def evaluate(
     retriever: HybridRetriever,
     repository: Path,
@@ -37,40 +222,42 @@ def evaluate(
     *,
     top_k: int,
 ) -> EvaluationResult:
-    rows = [
-        json.loads(line)
-        for line in dataset_path.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-    hits = 0
-    reciprocal_ranks: list[float] = []
-    latencies: list[float] = []
-    for row in rows:
-        started = time.perf_counter()
-        results = retriever.search(repository, row["query"], top_k=top_k)
-        latencies.append((time.perf_counter() - started) * 1000)
-        relevant = {Path(path).as_posix() for path in row["relevant_files"]}
-        rank = next(
-            (
-                index
-                for index, result in enumerate(results, start=1)
-                if result.chunk.relative_path in relevant
-            ),
-            None,
-        )
-        if rank is not None:
-            hits += 1
-            reciprocal_ranks.append(1.0 / rank)
-        else:
-            reciprocal_ranks.append(0.0)
-
-    count = len(rows)
-    return EvaluationResult(
-        queries=count,
-        hits=hits,
-        recall_at_k=hits / count if count else 0.0,
-        mrr=statistics.fmean(reciprocal_ranks) if reciprocal_ranks else 0.0,
-        latency_p50_ms=_percentile(latencies, 0.50),
-        latency_p95_ms=_percentile(latencies, 0.95),
+    return evaluate_cases(
+        retriever,
+        repository,
+        load_cases(dataset_path),
+        top_k=top_k,
     )
 
+
+def compare_retrievers(
+    exact: HybridRetriever,
+    ann: HybridRetriever,
+    repository: Path,
+    dataset_path: Path,
+    *,
+    top_k: int,
+) -> RetrieverComparison:
+    cases = load_cases(dataset_path)
+    exact_result = evaluate_cases(exact, repository, cases, top_k=top_k)
+    ann_result = evaluate_cases(ann, repository, cases, top_k=top_k)
+    overlaps: list[float] = []
+    for exact_case, ann_case in zip(exact_result.cases, ann_result.cases, strict=True):
+        exact_ids = set(exact_case.retrieved_chunk_ids)
+        ann_ids = set(ann_case.retrieved_chunk_ids)
+        denominator = len(exact_ids | ann_ids)
+        overlaps.append(len(exact_ids & ann_ids) / denominator if denominator else 1.0)
+    return RetrieverComparison(
+        top_k=top_k,
+        exact=exact_result,
+        ann=ann_result,
+        top_k_overlap=statistics.fmean(overlaps) if overlaps else 1.0,
+        recall_delta=ann_result.recall_at_k - exact_result.recall_at_k,
+        mrr_delta=ann_result.mrr - exact_result.mrr,
+        ndcg_delta=ann_result.ndcg_at_k - exact_result.ndcg_at_k,
+        latency_speedup=(
+            exact_result.latency_mean_ms / ann_result.latency_mean_ms
+            if ann_result.latency_mean_ms
+            else 0.0
+        ),
+    )

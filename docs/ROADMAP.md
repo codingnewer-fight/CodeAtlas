@@ -19,7 +19,8 @@
 - [x] Call graph expansion as a third retriever
 - [ ] Inheritance, interface implementation and cross-file import resolution
 - [x] Persistent HNSW/USearch approximate nearest-neighbour index
-- [ ] ANN recall/latency benchmark against exact cosine search
+- [x] ANN recall/latency benchmark against exact cosine search
+- [x] File/symbol labels, Hit Rate, Recall, MRR, nDCG and per-query traces
 - [ ] Cross-encoder reranker
 - [ ] Repository snapshots keyed by Git commit
 

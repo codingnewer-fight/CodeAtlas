@@ -7,10 +7,21 @@ from typing import Annotated
 
 import typer
 
-from codeatlas.evaluation import evaluate
+from codeatlas.evaluation import compare_retrievers, evaluate
+from codeatlas.retrieval import HybridRetriever
 from codeatlas.runtime import build_runtime
 
 app = typer.Typer(no_args_is_help=True, help="CodeAtlas repository retrieval and Q&A")
+
+
+def _emit_json(payload: dict[str, object], output: Path | None) -> None:
+    rendered = json.dumps(payload, ensure_ascii=False, indent=2)
+    if output is not None:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(rendered + "\n", encoding="utf-8")
+        typer.echo(f"Wrote report to {output}")
+    else:
+        typer.echo(rendered)
 
 
 @app.command()
@@ -63,10 +74,36 @@ def evaluate_command(
     dataset: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
     repository: Annotated[Path, typer.Option("--repo", exists=True, file_okay=False)],
     top_k: Annotated[int, typer.Option(min=1, max=50)] = 10,
+    details: Annotated[bool, typer.Option("--details/--no-details")] = False,
+    output: Annotated[Path | None, typer.Option("--output")] = None,
 ) -> None:
-    """Evaluate file-level Recall@K, MRR and retrieval latency."""
+    """Evaluate Hit Rate, Recall, MRR, nDCG and retrieval latency."""
     result = evaluate(build_runtime().retriever, repository, dataset, top_k=top_k)
-    typer.echo(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+    _emit_json(result.to_dict(include_cases=details), output)
+
+
+@app.command("benchmark-ann")
+def benchmark_ann(
+    dataset: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    repository: Annotated[Path, typer.Option("--repo", exists=True, file_okay=False)],
+    top_k: Annotated[int, typer.Option(min=1, max=50)] = 10,
+    details: Annotated[bool, typer.Option("--details/--no-details")] = False,
+    output: Annotated[Path | None, typer.Option("--output")] = None,
+) -> None:
+    """Compare persisted ANN retrieval against exact cosine search."""
+    runtime = build_runtime()
+    repository_id = runtime.storage.repository_id(str(repository.resolve()))
+    if runtime.vector_index is None or not runtime.vector_index.exists(repository_id):
+        raise typer.BadParameter("No persisted ANN index found; run `codeatlas index` first")
+    exact = HybridRetriever(runtime.storage, runtime.embedder, vector_index=None)
+    comparison = compare_retrievers(
+        exact,
+        runtime.retriever,
+        repository,
+        dataset,
+        top_k=top_k,
+    )
+    _emit_json(comparison.to_dict(include_cases=details), output)
 
 
 @app.command()
