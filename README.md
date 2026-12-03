@@ -1,0 +1,108 @@
+# CodeAtlas
+
+面向大型代码仓库的增量索引、混合检索与可溯源智能问答系统。
+
+CodeAtlas 的目标不是把代码简单切块后丢进向量库，而是建立一条可评测、可扩展的代码检索链路：
+
+- Python AST + 多语言通用符号切分
+- SQLite FTS5/BM25 与向量检索
+- Reciprocal Rank Fusion（RRF）混合排序
+- 基于文件内容哈希的增量索引与删除同步
+- 文件路径和行号级引用
+- OpenAI 兼容 Embedding/Chat API
+- CLI、FastAPI 与离线评测共用同一检索内核
+
+当前版本是可运行的 `v0.1`：先把索引、检索、问答和评测闭环做扎实。代码图谱、Tree-sitter 多语言解析、Reranker 与 ANN 索引将在后续里程碑中加入。
+
+## 1. 快速开始
+
+Windows PowerShell：
+
+```powershell
+D:\anaconda\python.exe -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -U pip
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+```
+
+对任意本地 Git 仓库建立索引：
+
+```powershell
+codeatlas index "D:\path\to\repository"
+codeatlas search "认证失败后在哪里刷新 token" --repo "D:\path\to\repository" --top-k 8
+```
+
+默认使用零配置的 hashing embedding，适合跑通流程和单元测试。使用真实语义向量时：
+
+```powershell
+$env:CODEATLAS_EMBEDDING_PROVIDER = "openai"
+$env:CODEATLAS_EMBEDDING_BASE_URL = "https://your-endpoint.example/v1"
+$env:CODEATLAS_EMBEDDING_API_KEY = "..."
+$env:CODEATLAS_EMBEDDING_MODEL = "your-embedding-model"
+codeatlas index "D:\path\to\repository"
+```
+
+配置支持图片以外的 OpenAI 兼容 Chat API 后进行可溯源问答：
+
+```powershell
+$env:CODEATLAS_CHAT_BASE_URL = "https://your-endpoint.example/v1"
+$env:CODEATLAS_CHAT_API_KEY = "..."
+$env:CODEATLAS_CHAT_MODEL = "your-chat-model"
+codeatlas ask "用户登录失败时系统会如何重试？" --repo "D:\path\to\repository"
+```
+
+启动 API：
+
+```powershell
+codeatlas serve --host 127.0.0.1 --port 8000
+```
+
+## 2. 系统架构
+
+```text
+Repository
+   │  Git-aware discovery + content hash
+   ▼
+Language detection ──▶ AST / symbol-aware chunking
+   │
+   ├──▶ SQLite FTS5 (BM25)
+   └──▶ Embedding store (exact cosine in v0.1)
+              │
+Query ────────┴──▶ RRF hybrid retrieval
+                         │
+                         ├──▶ Search results with path:line citations
+                         └──▶ Context builder ─▶ LLM ─▶ grounded answer
+```
+
+详细设计见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，后续计划见 [docs/ROADMAP.md](docs/ROADMAP.md)。
+
+## 3. 离线评测
+
+数据集为 JSONL，每行包含查询和相关文件：
+
+```json
+{"query":"token refresh retry", "relevant_files":["src/auth/refresh.py"]}
+```
+
+运行：
+
+```powershell
+codeatlas evaluate examples/eval.sample.jsonl --repo "D:\path\to\repository" --top-k 10
+```
+
+输出 Recall@K、MRR、命中数和 P50/P95 检索延迟。后续会加入 nDCG、行级标注和分语言统计。
+
+## 4. 开发与验证
+
+```powershell
+pytest
+ruff check .
+```
+
+## 5. 设计原则
+
+1. **检索先于生成**：搜索功能不依赖 LLM，可以独立评测。
+2. **默认可运行**：没有模型 API 时仍可使用 BM25 + hashing embedding。
+3. **结果可追溯**：所有上下文携带仓库相对路径和行号。
+4. **增量优先**：重复索引只处理新增、修改和删除的文件。
+5. **算法可替换**：Embedding、Chunker、Retriever 和生成模型均通过接口隔离。
+

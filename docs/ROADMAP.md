@@ -1,0 +1,31 @@
+# Roadmap
+
+## v0.1 - Retrieval foundation
+
+- [x] Git-aware repository discovery
+- [x] Python AST and generic symbol-aware chunking
+- [x] SQLite FTS5 lexical retrieval
+- [x] Pluggable hashing/OpenAI-compatible embeddings
+- [x] Weighted RRF hybrid retrieval
+- [x] Content-hash incremental indexing
+- [x] Path and line level citations
+- [x] CLI, FastAPI and offline evaluation
+- [x] Core unit tests
+
+## v0.2 - Code structure and scale
+
+- [ ] Tree-sitter parser for Python/Java/Go/JS/TS/C/C++/Rust
+- [ ] Symbol table: definition, reference, import and inheritance edges
+- [ ] Call/dependency graph expansion as a third retriever
+- [ ] HNSW/USearch approximate nearest-neighbour index
+- [ ] Cross-encoder reranker
+- [ ] Repository snapshots keyed by Git commit
+
+## v0.3 - Algorithm experiments
+
+- [ ] Hard-negative mining from real repository queries
+- [ ] Code retrieval model fine-tuning
+- [ ] Query rewriting and multi-query retrieval ablations
+- [ ] Repo-level benchmark with Recall@K, MRR, nDCG and latency
+- [ ] Automatic failure taxonomy and trace viewer
+

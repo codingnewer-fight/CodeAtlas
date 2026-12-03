@@ -1,0 +1,71 @@
+from __future__ import annotations
+
+from collections import defaultdict
+from pathlib import Path
+
+from codeatlas.embeddings import Embedder
+from codeatlas.models import CodeChunk, SearchHit
+from codeatlas.storage import Storage
+
+
+def _dot(left: tuple[float, ...], right: tuple[float, ...]) -> float:
+    if len(left) != len(right):
+        return float("-inf")
+    return sum(a * b for a, b in zip(left, right, strict=True))
+
+
+class HybridRetriever:
+    def __init__(
+        self,
+        storage: Storage,
+        embedder: Embedder,
+        *,
+        lexical_weight: float = 1.0,
+        vector_weight: float = 1.0,
+        rrf_k: int = 60,
+    ) -> None:
+        self.storage = storage
+        self.embedder = embedder
+        self.lexical_weight = lexical_weight
+        self.vector_weight = vector_weight
+        self.rrf_k = rrf_k
+
+    def search(self, repository: Path, query: str, *, top_k: int = 10) -> list[SearchHit]:
+        if not query.strip():
+            return []
+        repository_id = self.storage.repository_id(str(repository.resolve()))
+        candidate_limit = max(50, top_k * 5)
+        lexical = self.storage.lexical_search(repository_id, query, candidate_limit)
+        query_vector = self.embedder.embed([query])[0]
+        all_chunks = self.storage.all_chunks(repository_id)
+        vector = sorted(
+            all_chunks,
+            key=lambda chunk: _dot(query_vector, chunk.embedding),
+            reverse=True,
+        )[:candidate_limit]
+
+        scores: dict[str, float] = defaultdict(float)
+        chunks: dict[str, CodeChunk] = {}
+        lexical_ranks: dict[str, int] = {}
+        vector_ranks: dict[str, int] = {}
+
+        for rank, chunk in enumerate(lexical, start=1):
+            chunks[chunk.id] = chunk
+            lexical_ranks[chunk.id] = rank
+            scores[chunk.id] += self.lexical_weight / (self.rrf_k + rank)
+        for rank, chunk in enumerate(vector, start=1):
+            chunks[chunk.id] = chunk
+            vector_ranks[chunk.id] = rank
+            scores[chunk.id] += self.vector_weight / (self.rrf_k + rank)
+
+        ranked = sorted(scores, key=scores.__getitem__, reverse=True)[:top_k]
+        return [
+            SearchHit(
+                chunk=chunks[chunk_id],
+                score=scores[chunk_id],
+                lexical_rank=lexical_ranks.get(chunk_id),
+                vector_rank=vector_ranks.get(chunk_id),
+            )
+            for chunk_id in ranked
+        ]
+
