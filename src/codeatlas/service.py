@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from codeatlas.runtime import build_runtime
 
-app = FastAPI(title="CodeAtlas API", version="0.2.0")
+app = FastAPI(title="CodeAtlas API", version="0.3.0")
 
 
 class IndexRequest(BaseModel):

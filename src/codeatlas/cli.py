@@ -11,6 +11,7 @@ from codeatlas.evaluation import benchmark_ablation, compare_retrievers, evaluat
 from codeatlas.git_history import generate_git_history_cases, write_git_history_dataset
 from codeatlas.repoprobe import DEFAULT_REPOPROBE_URL
 from codeatlas.repoprobe_benchmark import run_repoprobe_benchmark
+from codeatlas.repoprobe_qa import run_repoprobe_question_traces
 from codeatlas.retrieval import HybridRetriever, build_ablation_retrievers
 from codeatlas.runtime import build_runtime
 
@@ -232,6 +233,37 @@ def benchmark_repoprobe_command(
         },
         None,
     )
+
+
+@app.command("trace-repoprobe")
+def trace_repoprobe_command(
+    repository: Annotated[
+        str, typer.Argument(help="RepoProbe repository name, for example adk-python")
+    ],
+    workspace: Annotated[Path, typer.Option("--workspace", exists=True, file_okay=False)],
+    catalog: Annotated[
+        Path | None,
+        typer.Option("--catalog", exists=True, file_okay=False),
+    ] = None,
+    catalog_url: Annotated[str, typer.Option("--catalog-url")] = DEFAULT_REPOPROBE_URL,
+    top_k: Annotated[int, typer.Option(min=1, max=50)] = 10,
+    max_questions: Annotated[int | None, typer.Option(min=1)] = None,
+    preview_characters: Annotated[int, typer.Option(min=0, max=5000)] = 800,
+    answer: Annotated[bool, typer.Option("--answer/--retrieve-only")] = False,
+) -> None:
+    """Trace RepoProbe question retrieval and optionally generate grounded answers."""
+    summary = run_repoprobe_question_traces(
+        repository,
+        workspace,
+        catalog_root=catalog,
+        catalog_url=catalog_url,
+        top_k=top_k,
+        max_questions=max_questions,
+        preview_characters=preview_characters,
+        generate_answers=answer,
+        progress=lambda message: typer.echo(f"[CodeAtlas] {message}"),
+    )
+    _emit_json(summary.to_dict(), None)
 
 
 @app.command()

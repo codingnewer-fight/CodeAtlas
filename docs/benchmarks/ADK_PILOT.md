@@ -52,3 +52,20 @@ codeatlas benchmark-repoprobe adk-python `
 The test labels come from changed files in Git history. They may omit relevant unchanged files or include files that are incidental to a commit. These numbers demonstrate a reproducible system run, not a final research claim or resume metric. The next formal report requires manual review of the held-out cases and a fixed semantic embedding configuration.
 
 RepoProbe questions, reference answers and checklists are kept in the local benchmark workspace under their upstream dataset terms; only aggregate measurements are recorded here.
+
+## RepoProbe question trace
+
+All 30 ADK RepoProbe questions were also passed through the retrieval pipeline without an LLM:
+
+| Measurement | Value |
+|---|---:|
+| Questions | 30 |
+| Evidence hits | 300 |
+| Mean distinct files per question | 8.77 |
+| Mean retrieval latency | 300.1 ms |
+| P95 retrieval latency | 370.6 ms |
+| Evidence with lexical rank | 269 |
+| Evidence with vector rank | 269 |
+| Evidence with graph rank | 31 |
+
+This confirms that the end-to-end question set can be traced through CodeAtlas, but it does not measure answer correctness. No LLM answers or checklist scores are included in this pilot.

@@ -29,11 +29,18 @@ class RepositoryAnswerer:
         self.settings = settings
 
     def ask(self, repository: Path, question: str, *, top_k: int = 8) -> AnswerResult:
+        hits = self.retriever.search(repository, question, top_k=top_k)
+        return self.answer_from_hits(question, hits)
+
+    def answer_from_hits(
+        self,
+        question: str,
+        hits: list[SearchHit],
+    ) -> AnswerResult:
         if not self.settings.chat_model or not self.settings.chat_api_key:
             raise ValueError(
                 "Configure CODEATLAS_CHAT_MODEL and CODEATLAS_CHAT_API_KEY before using ask"
             )
-        hits = self.retriever.search(repository, question, top_k=top_k)
         context = self._context(hits)
         response = httpx.post(
             f"{self.settings.chat_base_url.rstrip('/')}/chat/completions",

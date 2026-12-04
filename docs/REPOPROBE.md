@@ -57,6 +57,32 @@ The summary records the RepoProbe catalog commit, upstream URL and exact reposit
 - The default hashing embedder validates the pipeline but is not a strong semantic retrieval baseline. Formal results should use one fixed embedding configuration for every ablation.
 - RepoProbe questions, reference answers and checklists retain their upstream dataset license and attribution. Generated local benchmark artifacts should not be copied into this repository without reviewing those terms.
 
+## Question retrieval traces
+
+Run every RepoProbe question through the indexed repository without calling an LLM:
+
+```powershell
+codeatlas trace-repoprobe adk-python `
+  --workspace "D:\benchmarks\CodeAtlas" `
+  --top-k 10 --retrieve-only
+```
+
+Each JSONL row contains question metadata, the reference answer and checklist, retrieval latency, distinct-file count, and ranked evidence with lexical/vector/graph ranks, citations, symbols and previews. The summary reports aggregate latency and component participation. These are trace statistics, not answer-correctness scores.
+
+After configuring an OpenAI-compatible chat endpoint, reuse the same evidence to generate citation-grounded answers:
+
+```powershell
+$env:CODEATLAS_CHAT_BASE_URL = "https://your-endpoint.example/v1"
+$env:CODEATLAS_CHAT_API_KEY = "..."
+$env:CODEATLAS_CHAT_MODEL = "your-chat-model"
+
+codeatlas trace-repoprobe adk-python `
+  --workspace "D:\benchmarks\CodeAtlas" `
+  --top-k 10 --answer
+```
+
+Answer mode audits every `[[path:start-end]]` marker against the retrieved evidence and reports missing or invented citations. Citation validity does not imply factual correctness; RepoProbe checklist scoring remains a separate stage.
+
 ## Next integration step
 
-The next stage will feed `repoprobe-questions.jsonl` through `codeatlas ask`, store citations and traces, and return answers in RepoProbe's agent contract for checklist scoring. Retrieval and answer-quality results must remain separate.
+The next stage will return generated answers through RepoProbe's agent contract and run checklist scoring. Retrieval quality, citation validity and answer correctness must remain separate metrics.

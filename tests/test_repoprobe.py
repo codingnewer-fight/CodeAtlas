@@ -6,8 +6,11 @@ from pathlib import Path
 
 import pytest
 
+from codeatlas.answering import AnswerResult, RepositoryAnswerer
+from codeatlas.models import CodeChunk, SearchHit
 from codeatlas.repoprobe import RepoProbeCatalog, prepare_pinned_repository
 from codeatlas.repoprobe_benchmark import run_repoprobe_benchmark
+from codeatlas.repoprobe_qa import audit_citations, run_repoprobe_question_traces
 
 
 def git(repository: Path, *arguments: str) -> str:
@@ -121,7 +124,10 @@ def test_catalog_and_pinned_clone(tmp_path: Path) -> None:
         prepare_pinned_repository(repository, workspace)
 
 
-def test_runs_repoprobe_retrieval_benchmark(tmp_path: Path) -> None:
+def test_runs_repoprobe_retrieval_benchmark(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     source, snapshot = create_source_repository(tmp_path)
     catalog_root = create_catalog(tmp_path, source, snapshot)
     workspace = tmp_path / "benchmarks"
@@ -152,3 +158,80 @@ def test_runs_repoprobe_retrieval_benchmark(tmp_path: Path) -> None:
     }
     assert Path(result.paths["summary"]).is_file()
     assert Path(result.paths["questions"]).is_file()
+
+    trace_summary = run_repoprobe_question_traces(
+        "adk-python",
+        workspace,
+        catalog_root=catalog_root,
+        top_k=2,
+        max_questions=1,
+    )
+    assert trace_summary.questions == 1
+    assert trace_summary.evidence_hits >= 1
+    assert trace_summary.answered_questions == 0
+    traces_path = Path(trace_summary.paths["traces"])
+    trace = json.loads(traces_path.read_text(encoding="utf-8"))
+    assert trace["question_id"] == "adk-python-1"
+    assert len(trace["evidence"]) == trace_summary.evidence_hits
+
+    monkeypatch.delenv("CODEATLAS_CHAT_MODEL", raising=False)
+    monkeypatch.delenv("CODEATLAS_CHAT_API_KEY", raising=False)
+    with pytest.raises(ValueError, match="CODEATLAS_CHAT_MODEL"):
+        run_repoprobe_question_traces(
+            "adk-python",
+            workspace,
+            catalog_root=catalog_root,
+            max_questions=1,
+            generate_answers=True,
+        )
+
+    monkeypatch.setenv("CODEATLAS_CHAT_MODEL", "test-model")
+    monkeypatch.setenv("CODEATLAS_CHAT_API_KEY", "test-key")
+
+    def fake_answer(
+        self: RepositoryAnswerer,
+        question: str,
+        hits: list[SearchHit],
+    ) -> AnswerResult:
+        del self, question
+        return AnswerResult(
+            answer=f"The session is refreshed here [[{hits[0].chunk.citation}]].",
+            hits=tuple(hits),
+        )
+
+    monkeypatch.setattr(RepositoryAnswerer, "answer_from_hits", fake_answer)
+    answer_summary = run_repoprobe_question_traces(
+        "adk-python",
+        workspace,
+        catalog_root=catalog_root,
+        top_k=2,
+        max_questions=1,
+        generate_answers=True,
+    )
+    assert answer_summary.answered_questions == 1
+    assert answer_summary.answers_with_citations == 1
+    assert answer_summary.answers_with_invalid_citations == 0
+
+
+def test_audits_answer_citations_against_retrieved_evidence() -> None:
+    chunk = CodeChunk(
+        id="a" * 64,
+        relative_path="auth.py",
+        language="python",
+        symbol="login",
+        kind="function",
+        start_line=1,
+        end_line=2,
+        content="def login(): pass",
+        content_hash="b" * 64,
+    )
+    hits = [SearchHit(chunk=chunk, score=1.0)]
+
+    audit = audit_citations(
+        "Login is defined here [[auth.py:1-2]], not [[missing.py:1-3]].",
+        hits,
+    )
+
+    assert audit.valid == ("auth.py:1-2",)
+    assert audit.invalid == ("missing.py:1-3",)
+    assert audit.precision == 0.5

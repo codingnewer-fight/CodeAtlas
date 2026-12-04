@@ -108,6 +108,10 @@ codeatlas benchmark-ablation datasets\git-history.jsonl `
 codeatlas benchmark-repoprobe adk-python `
   --workspace "D:\benchmarks\CodeAtlas" `
   --max-cases 300 --top-k 10
+
+codeatlas trace-repoprobe adk-python `
+  --workspace "D:\benchmarks\CodeAtlas" `
+  --top-k 10 --retrieve-only
 ```
 
 输出 Hit Rate@K、Recall@K、MRR、nDCG@K、P50/P95 延迟和逐查询失败详情。`benchmark-ann` 对比 HNSW 与精确余弦检索；`benchmark-ablation` 使用相同标注对比 BM25、向量、两路混合和图扩展混合检索。
