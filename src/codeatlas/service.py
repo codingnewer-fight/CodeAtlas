@@ -1,12 +1,21 @@
 from __future__ import annotations
 
+import json
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from codeatlas.answering import (
+    AnswerResult,
+    AnswerStreamEvent,
+    ChatProviderError,
+    ConversationTurn,
+)
 from codeatlas.index_jobs import IndexJobManager
 from codeatlas.runtime import build_runtime
 
@@ -19,7 +28,7 @@ async def lifespan(_: FastAPI):
     index_jobs.shutdown(wait=False)
 
 
-app = FastAPI(title="CodeAtlas API", version="0.4.0", lifespan=lifespan)
+app = FastAPI(title="CodeAtlas API", version="0.5.0", lifespan=lifespan)
 
 
 class IndexRequest(BaseModel):
@@ -32,8 +41,56 @@ class SearchRequest(BaseModel):
     top_k: int = Field(default=10, ge=1, le=50)
 
 
+class ConversationMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=20_000)
+
+
 class AskRequest(SearchRequest):
     top_k: int = Field(default=8, ge=1, le=20)
+    history: list[ConversationMessage] = Field(default_factory=list, max_length=20)
+
+
+def _history(request: AskRequest) -> tuple[ConversationTurn, ...]:
+    return tuple(
+        ConversationTurn(role=message.role, content=message.content)
+        for message in request.history
+    )
+
+
+def _answer_payload(result: AnswerResult) -> dict[str, object]:
+    return {
+        "answer": result.answer,
+        "grounded": result.grounded,
+        "refusal_reason": result.refusal_reason,
+        "citation_audit": (
+            result.citation_audit.to_dict() if result.citation_audit is not None else None
+        ),
+        "citations": [hit.chunk.citation for hit in result.hits],
+    }
+
+
+def _sse(events) -> str:
+    return "".join(
+        f"event: {event.event}\ndata: "
+        f"{json.dumps(event.data, ensure_ascii=False, separators=(',', ':'))}\n\n"
+        for event in events
+    )
+
+
+def _stream_events(events):
+    try:
+        for event in events:
+            yield _sse((event,))
+    except (ChatProviderError, ValueError, KeyError) as error:
+        yield _sse(
+            (
+                AnswerStreamEvent(
+                    "error",
+                    {"message": str(error), "retryable": isinstance(error, ChatProviderError)},
+                ),
+            )
+        )
 
 
 @app.get("/health")
@@ -112,12 +169,47 @@ def search(request: SearchRequest) -> dict[str, object]:
 def ask(request: AskRequest) -> dict[str, object]:
     try:
         result = build_runtime().answerer.ask(
-            Path(request.repository), request.query, top_k=request.top_k
+            Path(request.repository),
+            request.query,
+            history=_history(request),
+            top_k=request.top_k,
         )
+    except ChatProviderError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    except RuntimeError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
     except (OSError, ValueError, KeyError) as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
-    return {
-        "answer": result.answer,
-        "citations": [hit.chunk.citation for hit in result.hits],
-    }
+    return _answer_payload(result)
+
+
+@app.post("/ask/stream")
+def ask_stream(request: AskRequest) -> StreamingResponse:
+    try:
+        runtime = build_runtime()
+        history = _history(request)
+        hits = runtime.answerer.retrieve(
+            Path(request.repository),
+            request.query,
+            history=history,
+            top_k=request.top_k,
+        )
+    except RuntimeError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    except (OSError, ValueError, KeyError) as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+    events = runtime.answerer.stream_from_hits(
+        request.query,
+        hits,
+        history=history,
+    )
+    return StreamingResponse(
+        _stream_events(events),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 

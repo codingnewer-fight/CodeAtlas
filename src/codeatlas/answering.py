@@ -1,26 +1,56 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+from collections.abc import Iterator, Sequence
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import httpx
 
+from codeatlas.grounding import CitationAudit, audit_citations
 from codeatlas.models import SearchHit
 from codeatlas.retrieval import HybridRetriever
 from codeatlas.settings import Settings
+
+NO_EVIDENCE_ANSWER = (
+    "无法基于当前检索证据给出可靠回答。请确认仓库已经完成索引，并提供更具体的问题。"
+)
+UNVERIFIED_ANSWER = (
+    "模型生成的回答未通过代码引用校验，因此本次结果已被拦截。请缩小问题范围后重试。"
+)
+
+
+@dataclass(slots=True, frozen=True)
+class ConversationTurn:
+    role: str
+    content: str
 
 
 @dataclass(slots=True, frozen=True)
 class AnswerResult:
     answer: str
     hits: tuple[SearchHit, ...]
+    citation_audit: CitationAudit | None = None
+    grounded: bool = True
+    refusal_reason: str | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class AnswerStreamEvent:
+    event: str
+    data: dict[str, object]
+
+
+class ChatProviderError(RuntimeError):
+    pass
 
 
 SYSTEM_PROMPT = """You answer questions about a code repository using only the supplied excerpts.
 Every factual claim about the code must cite one or more excerpt markers exactly as written.
 For example: [[src/auth.py:10-42]]. If evidence is insufficient, say what is missing instead
 of guessing. Explain behavior, data flow and failure cases precisely. Do not invent files,
-symbols or APIs."""
+symbols or APIs. Conversation history may resolve references such as 'it' or 'that function',
+but it is not evidence; only the current repository excerpts are evidence."""
 
 
 class RepositoryAnswerer:
@@ -28,15 +58,120 @@ class RepositoryAnswerer:
         self.retriever = retriever
         self.settings = settings
 
-    def ask(self, repository: Path, question: str, *, top_k: int = 8) -> AnswerResult:
-        hits = self.retriever.search(repository, question, top_k=top_k)
-        return self.answer_from_hits(question, hits)
+    def ask(
+        self,
+        repository: Path,
+        question: str,
+        *,
+        history: Sequence[ConversationTurn] = (),
+        top_k: int = 8,
+    ) -> AnswerResult:
+        normalized_history = self._history(history)
+        hits = self.retrieve(
+            repository,
+            question,
+            history=normalized_history,
+            top_k=top_k,
+        )
+        return self.answer_from_hits(question, hits, history=normalized_history)
+
+    def retrieve(
+        self,
+        repository: Path,
+        question: str,
+        *,
+        history: Sequence[ConversationTurn] = (),
+        top_k: int = 8,
+    ) -> list[SearchHit]:
+        normalized_history = self._history(history)
+        retrieval_query = self._retrieval_query(question, normalized_history)
+        return self.retriever.search(repository, retrieval_query, top_k=top_k)
 
     def answer_from_hits(
         self,
         question: str,
         hits: list[SearchHit],
+        *,
+        history: Sequence[ConversationTurn] = (),
     ) -> AnswerResult:
+        if not hits:
+            return self._guard_answer("", hits, forced_reason="no_evidence")
+        self._validate_provider()
+        messages = self._messages(question, hits, self._history(history))
+        try:
+            response = httpx.post(
+                f"{self.settings.chat_base_url.rstrip('/')}/chat/completions",
+                headers={"Authorization": f"Bearer {self.settings.chat_api_key}"},
+                json={
+                    "model": self.settings.chat_model,
+                    "temperature": 0.1,
+                    "messages": messages,
+                },
+                timeout=180,
+            )
+            response.raise_for_status()
+            answer = response.json()["choices"][0]["message"]["content"]
+        except httpx.HTTPError as error:
+            raise ChatProviderError(f"Chat provider request failed: {error}") from error
+        except (KeyError, TypeError, ValueError) as error:
+            raise ChatProviderError("Chat provider returned an invalid response") from error
+        return self._guard_answer(str(answer), hits)
+
+    def stream_from_hits(
+        self,
+        question: str,
+        hits: list[SearchHit],
+        *,
+        history: Sequence[ConversationTurn] = (),
+    ) -> Iterator[AnswerStreamEvent]:
+        evidence = [hit.chunk.citation for hit in hits]
+        yield AnswerStreamEvent("evidence", {"citations": evidence})
+        if not hits:
+            result = self._guard_answer("", hits, forced_reason="no_evidence")
+            yield AnswerStreamEvent("done", self._result_data(result))
+            return
+
+        self._validate_provider()
+        messages = self._messages(question, hits, self._history(history))
+        parts: list[str] = []
+        try:
+            with httpx.stream(
+                "POST",
+                f"{self.settings.chat_base_url.rstrip('/')}/chat/completions",
+                headers={"Authorization": f"Bearer {self.settings.chat_api_key}"},
+                json={
+                    "model": self.settings.chat_model,
+                    "temperature": 0.1,
+                    "messages": messages,
+                    "stream": True,
+                },
+                timeout=180,
+            ) as response:
+                response.raise_for_status()
+                for line in response.iter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    payload = json.loads(data)
+                    delta = payload["choices"][0].get("delta", {}).get("content")
+                    if delta:
+                        text = str(delta)
+                        parts.append(text)
+                        yield AnswerStreamEvent(
+                            "delta",
+                            {"text": text, "provisional": True},
+                        )
+        except httpx.HTTPError as error:
+            raise ChatProviderError(f"Chat provider stream failed: {error}") from error
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
+            raise ChatProviderError("Chat provider returned an invalid stream") from error
+
+        result = self._guard_answer("".join(parts), hits)
+        yield AnswerStreamEvent("done", self._result_data(result))
+
+    def _validate_provider(self) -> None:
         if self.settings.chat_provider not in {"openai", "ollama"}:
             raise ValueError(f"Unsupported chat provider: {self.settings.chat_provider}")
         if not self.settings.chat_model or not self.settings.chat_api_key:
@@ -44,29 +179,99 @@ class RepositoryAnswerer:
                 "Configure CODEATLAS_CHAT_MODEL and CODEATLAS_CHAT_API_KEY before using ask, "
                 "or set CODEATLAS_CHAT_PROVIDER=ollama"
             )
-        context = self._context(hits)
-        response = httpx.post(
-            f"{self.settings.chat_base_url.rstrip('/')}/chat/completions",
-            headers={"Authorization": f"Bearer {self.settings.chat_api_key}"},
-            json={
-                "model": self.settings.chat_model,
-                "temperature": 0.1,
-                "messages": [
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    {
-                        "role": "user",
-                        "content": f"Question:\n{question}\n\nRepository excerpts:\n{context}",
-                    },
-                ],
-            },
-            timeout=180,
+
+    def _guard_answer(
+        self,
+        generated: str,
+        hits: Sequence[SearchHit],
+        *,
+        forced_reason: str | None = None,
+    ) -> AnswerResult:
+        audit = audit_citations(generated, hits)
+        reason = forced_reason
+        if reason is None and not audit.cited:
+            reason = "missing_citations"
+        if reason is None and audit.invalid:
+            reason = "invalid_citations"
+        grounded = reason is None and audit.grounded
+        return AnswerResult(
+            answer=(
+                generated
+                if grounded
+                else (NO_EVIDENCE_ANSWER if reason == "no_evidence" else UNVERIFIED_ANSWER)
+            ),
+            hits=tuple(hits),
+            citation_audit=audit,
+            grounded=grounded,
+            refusal_reason=reason,
         )
-        response.raise_for_status()
-        answer = response.json()["choices"][0]["message"]["content"]
-        return AnswerResult(answer=answer, hits=tuple(hits))
+
+    def _messages(
+        self,
+        question: str,
+        hits: list[SearchHit],
+        history: Sequence[ConversationTurn],
+    ) -> list[dict[str, str]]:
+        messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+        messages.extend({"role": turn.role, "content": turn.content} for turn in history)
+        messages.append(
+            {
+                "role": "user",
+                "content": (
+                    f"Current question:\n{question}\n\n"
+                    f"Current repository excerpts:\n{self._context(hits)}"
+                ),
+            }
+        )
+        return messages
 
     @staticmethod
-    def _context(hits: list[SearchHit], max_chars: int = 40_000) -> str:
+    def _history(
+        history: Sequence[ConversationTurn],
+        *,
+        max_turns: int = 12,
+        max_chars: int = 12_000,
+    ) -> tuple[ConversationTurn, ...]:
+        selected: list[ConversationTurn] = []
+        used = 0
+        for turn in reversed(history[-max_turns:]):
+            if turn.role not in {"user", "assistant"}:
+                raise ValueError(f"Unsupported conversation role: {turn.role}")
+            content = turn.content.strip()
+            if not content:
+                continue
+            remaining = max_chars - used
+            if remaining <= 0:
+                break
+            content = content[-remaining:]
+            selected.append(ConversationTurn(role=turn.role, content=content))
+            used += len(content)
+        return tuple(reversed(selected))
+
+    @staticmethod
+    def _retrieval_query(
+        question: str,
+        history: Sequence[ConversationTurn],
+        *,
+        max_chars: int = 4_000,
+    ) -> str:
+        context = "\n".join(f"{turn.role}: {turn.content}" for turn in history[-4:])
+        query = f"{context}\nuser: {question}" if context else question
+        return query[-max_chars:]
+
+    @staticmethod
+    def _result_data(result: AnswerResult) -> dict[str, object]:
+        return {
+            "answer": result.answer,
+            "grounded": result.grounded,
+            "refusal_reason": result.refusal_reason,
+            "citation_audit": (
+                asdict(result.citation_audit) if result.citation_audit is not None else None
+            ),
+        }
+
+    @staticmethod
+    def _context(hits: Sequence[SearchHit], max_chars: int = 40_000) -> str:
         sections: list[str] = []
         used = 0
         for hit in hits:
@@ -77,4 +282,3 @@ class RepositoryAnswerer:
             sections.append(section)
             used += len(section)
         return "\n".join(sections)
-

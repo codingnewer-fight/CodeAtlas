@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import re
 import statistics
 import time
 from collections.abc import Callable
@@ -9,6 +8,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
+from codeatlas.grounding import CitationAudit, audit_citations
 from codeatlas.models import SearchHit
 from codeatlas.repoprobe import (
     DEFAULT_REPOPROBE_URL,
@@ -20,8 +20,6 @@ from codeatlas.repoprobe import (
 )
 from codeatlas.runtime import build_runtime
 from codeatlas.settings import Settings
-
-CITATION_PATTERN = re.compile(r"\[\[([^\[\]\r\n]+)\]\]")
 
 
 @dataclass(slots=True, frozen=True)
@@ -35,14 +33,6 @@ class EvidenceTrace:
     path: str
     symbol: str
     preview: str
-
-
-@dataclass(slots=True, frozen=True)
-class CitationAudit:
-    cited: tuple[str, ...]
-    valid: tuple[str, ...]
-    invalid: tuple[str, ...]
-    precision: float
 
 
 @dataclass(slots=True, frozen=True)
@@ -86,19 +76,6 @@ class QuestionTraceSummary:
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
-
-
-def audit_citations(answer: str, hits: list[SearchHit]) -> CitationAudit:
-    cited = tuple(dict.fromkeys(CITATION_PATTERN.findall(answer)))
-    allowed = {hit.chunk.citation for hit in hits}
-    valid = tuple(item for item in cited if item in allowed)
-    invalid = tuple(item for item in cited if item not in allowed)
-    return CitationAudit(
-        cited=cited,
-        valid=valid,
-        invalid=invalid,
-        precision=len(valid) / len(cited) if cited else 0.0,
-    )
 
 
 def _percentile(values: list[float], percentile: float) -> float:

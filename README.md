@@ -16,9 +16,10 @@ CodeAtlas 的目标不是把代码简单切块后丢进向量库，而是建立�
 - BM25、向量、混合和图扩展检索消融实验
 - RepoProbe 固定快照下载、问题集适配与一键检索基准
 - 可查询进度、取消和失败原因的后台索引任务
+- 支持多轮上下文、SSE 流式输出和引用校验的仓库问答
 - CLI、FastAPI 与离线评测共用同一检索内核
 
-当前已完成 `v0.4` 应用基础：索引、检索、代码图谱、问答和评测共用同一存储与运行时；真实语义索引可以作为后台任务运行，适合大型仓库和后续 Web UI 接入。
+当前已完成 `v0.5` 应用基础：索引、检索、代码图谱、问答和评测共用同一存储与运行时；真实语义索引可以作为后台任务运行，问答支持多轮上下文、流式传输和引用防幻觉校验。
 
 ## 1. 快速开始
 
@@ -99,6 +100,34 @@ Invoke-RestMethod -Method Post `
 ```
 
 任务状态包括 `queued`、`running`、`completed`、`failed` 和 `cancelled`，响应中包含当前阶段、文件进度、当前文件、统计结果与失败原因。同一仓库的重复提交会复用正在运行的任务；索引执行采用单工作线程，避免多个大型任务同时争用本地模型和索引文件。当前任务元数据保存在服务进程内，服务重启后可重新提交增量索引。
+
+多轮同步问答通过 `history` 传入之前的用户和助手消息：
+
+```powershell
+$body = @{
+  repository = "D:\path\to\repository"
+  query = "它失败时会怎么处理？"
+  history = @(
+    @{ role = "user"; content = "令牌刷新入口在哪里？" },
+    @{ role = "assistant"; content = "入口是 refresh_token。" }
+  )
+} | ConvertTo-Json -Depth 5
+
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/ask" `
+  -ContentType "application/json" -Body $body
+```
+
+流式问答使用 SSE：
+
+```powershell
+curl.exe -N -X POST "http://127.0.0.1:8000/ask/stream" `
+  -H "Content-Type: application/json" `
+  --data-binary $body
+```
+
+事件顺序为 `evidence`、若干 `delta`，最后为 `done`。`delta` 带有 `provisional=true`，表示内容仍未完成引用校验；客户端应以 `done.answer` 作为最终可展示答案。若回答缺少引用、引用了未召回的代码或没有检索证据，`done.grounded=false` 并返回 `refusal_reason`。同步 `/ask` 同样执行该校验，不会直接返回未经验证的生成结果。
+
+当前引用审计验证的是模型引用是否真实存在于本次召回证据中，可以阻止伪造路径和无引用回答；它不等同于对回答中每一项自然语言断言进行形式化事实验证。
 
 ## 2. 系统架构
 

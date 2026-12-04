@@ -1,0 +1,235 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+
+from codeatlas import service
+from codeatlas.answering import (
+    NO_EVIDENCE_ANSWER,
+    UNVERIFIED_ANSWER,
+    AnswerStreamEvent,
+    ConversationTurn,
+    RepositoryAnswerer,
+)
+from codeatlas.models import CodeChunk, SearchHit
+from codeatlas.settings import Settings
+
+
+class _Retriever:
+    def __init__(self, hits: list[SearchHit]) -> None:
+        self.hits = hits
+        self.query: str | None = None
+
+    def search(self, repository: Path, query: str, *, top_k: int):
+        self.query = query
+        return self.hits[:top_k]
+
+
+def _settings(tmp_path: Path) -> Settings:
+    return Settings(
+        state_dir=tmp_path,
+        vector_backend="exact",
+        embedding_provider="hashing",
+        embedding_model="hashing",
+        embedding_base_url="",
+        embedding_api_key="",
+        chat_provider="ollama",
+        chat_model="qwen2.5:7b-instruct",
+        chat_base_url="http://localhost:11434/v1",
+        chat_api_key="ollama",
+    )
+
+
+def _hit() -> SearchHit:
+    return SearchHit(
+        chunk=CodeChunk(
+            id="chunk-1",
+            relative_path="src/auth.py",
+            language="python",
+            symbol="refresh_token",
+            kind="function",
+            start_line=10,
+            end_line=20,
+            content="def refresh_token():\n    return retry_login()",
+            content_hash="hash",
+        ),
+        score=1.0,
+        lexical_rank=1,
+        vector_rank=1,
+    )
+
+
+def _chat_response(answer: str) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={"choices": [{"message": {"content": answer}}]},
+        request=httpx.Request("POST", "http://localhost:11434/v1/chat/completions"),
+    )
+
+
+def test_multiturn_answer_uses_history_for_retrieval_and_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    retriever = _Retriever([_hit()])
+    answerer = RepositoryAnswerer(retriever, _settings(tmp_path))
+    request: dict[str, object] = {}
+
+    def fake_post(url: str, **kwargs: object) -> httpx.Response:
+        request.update(url=url, **kwargs)
+        return _chat_response("It retries login [[src/auth.py:10-20]].")
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    history = (
+        ConversationTurn("user", "How is the access token refreshed?"),
+        ConversationTurn("assistant", "The refresh_token function handles it."),
+    )
+
+    result = answerer.ask(Path("repo"), "What does it call?", history=history, top_k=3)
+
+    assert retriever.query is not None
+    assert "refresh_token" in retriever.query
+    assert "What does it call?" in retriever.query
+    messages = request["json"]["messages"]
+    assert [message["role"] for message in messages] == [
+        "system",
+        "user",
+        "assistant",
+        "user",
+    ]
+    assert result.grounded is True
+    assert result.refusal_reason is None
+    assert result.citation_audit is not None
+    assert result.citation_audit.valid == ("src/auth.py:10-20",)
+
+
+@pytest.mark.parametrize(
+    ("generated", "reason"),
+    [
+        ("It retries login.", "missing_citations"),
+        ("It retries [[missing.py:1-3]].", "invalid_citations"),
+    ],
+)
+def test_sync_answer_blocks_unverifiable_generation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    generated: str,
+    reason: str,
+) -> None:
+    answerer = RepositoryAnswerer(_Retriever([_hit()]), _settings(tmp_path))
+    monkeypatch.setattr(httpx, "post", lambda *args, **kwargs: _chat_response(generated))
+
+    result = answerer.answer_from_hits("How does refresh work?", [_hit()])
+
+    assert result.answer == UNVERIFIED_ANSWER
+    assert result.grounded is False
+    assert result.refusal_reason == reason
+
+
+def test_no_evidence_refuses_without_calling_chat_provider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answerer = RepositoryAnswerer(_Retriever([]), _settings(tmp_path))
+
+    def unexpected_call(*args, **kwargs):
+        raise AssertionError("chat provider should not be called without evidence")
+
+    monkeypatch.setattr(httpx, "post", unexpected_call)
+    result = answerer.ask(Path("repo"), "Where is the missing subsystem?")
+
+    assert result.answer == NO_EVIDENCE_ANSWER
+    assert result.grounded is False
+    assert result.refusal_reason == "no_evidence"
+
+
+class _StreamResponse:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        return False
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def iter_lines(self):
+        chunks = (
+            "It calls ",
+            "retry_login ",
+            "[[src/auth.py:10-20]].",
+        )
+        for chunk in chunks:
+            yield "data: " + json.dumps(
+                {"choices": [{"delta": {"content": chunk}}]}
+            )
+        yield "data: [DONE]"
+
+
+def test_stream_marks_deltas_provisional_and_finishes_with_audit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answerer = RepositoryAnswerer(_Retriever([_hit()]), _settings(tmp_path))
+    request: dict[str, object] = {}
+
+    def fake_stream(method: str, url: str, **kwargs: object):
+        request.update(method=method, url=url, **kwargs)
+        return _StreamResponse()
+
+    monkeypatch.setattr(httpx, "stream", fake_stream)
+    events = list(answerer.stream_from_hits("What does it call?", [_hit()]))
+
+    assert [event.event for event in events] == [
+        "evidence",
+        "delta",
+        "delta",
+        "delta",
+        "done",
+    ]
+    assert all(event.data["provisional"] is True for event in events[1:4])
+    assert request["json"]["stream"] is True
+    assert events[-1].data["grounded"] is True
+    assert events[-1].data["citation_audit"]["valid"] == ("src/auth.py:10-20",)
+
+
+class _UncitedStreamResponse(_StreamResponse):
+    def iter_lines(self):
+        yield "data: " + json.dumps(
+            {"choices": [{"delta": {"content": "It retries login."}}]}
+        )
+        yield "data: [DONE]"
+
+
+def test_stream_done_replaces_uncited_generation_with_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answerer = RepositoryAnswerer(_Retriever([_hit()]), _settings(tmp_path))
+    monkeypatch.setattr(
+        httpx,
+        "stream",
+        lambda *args, **kwargs: _UncitedStreamResponse(),
+    )
+
+    events = list(answerer.stream_from_hits("What does it call?", [_hit()]))
+
+    assert events[1].event == "delta"
+    assert events[1].data["provisional"] is True
+    assert events[-1].event == "done"
+    assert events[-1].data["answer"] == UNVERIFIED_ANSWER
+    assert events[-1].data["grounded"] is False
+    assert events[-1].data["refusal_reason"] == "missing_citations"
+
+
+def test_service_serializes_sse_and_exposes_stream_route() -> None:
+    rendered = service._sse(
+        (
+            AnswerStreamEvent("delta", {"text": "代码", "provisional": True}),
+            AnswerStreamEvent("done", {"grounded": True}),
+        )
+    )
+
+    assert "event: delta\n" in rendered
+    assert 'data: {"text":"代码","provisional":true}' in rendered
+    assert rendered.endswith("\n\n")
+    assert "/ask/stream" in {route.path for route in service.app.routes}

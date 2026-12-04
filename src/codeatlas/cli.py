@@ -68,6 +68,10 @@ def ask(
     """Answer a repository question with citation-grounded context."""
     result = build_runtime().answerer.ask(repository, question, top_k=top_k)
     typer.echo(result.answer)
+    typer.echo(
+        f"\nGrounding: {'verified' if result.grounded else 'refused'}"
+        + (f" ({result.refusal_reason})" if result.refusal_reason else "")
+    )
     typer.echo("\nRetrieved evidence:")
     for hit in result.hits:
         typer.echo(f"- {hit.chunk.citation} ({hit.chunk.symbol})")

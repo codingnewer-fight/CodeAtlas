@@ -43,8 +43,8 @@
 - [x] Local Ollama grounded answers with Qwen
 - [x] Background index jobs with progress, cancellation and failure details
 - [x] Safe incremental resume and ANN invalidation after interrupted writes
-- [ ] Streaming grounded answers and multi-turn repository conversations
-- [ ] Citation validation and insufficient-evidence refusal in the public API
+- [x] Streaming grounded answers and multi-turn repository conversations
+- [x] Citation validation and insufficient-evidence refusal in the public API
 - [ ] Repository registration, status and deletion APIs
 - [ ] Web UI for indexing, chat, code previews and retrieval traces
 - [ ] Docker Compose, health diagnostics and demo assets
