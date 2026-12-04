@@ -11,7 +11,7 @@ CodeAtlas 的目标不是把代码简单切块后丢进向量库，而是建立�
 - USearch/HNSW 持久化近似向量索引与增量同步
 - 基于文件内容哈希的增量索引与删除同步
 - 文件路径和行号级引用
-- OpenAI 兼容 Embedding/Chat API
+- 本地 Ollama（BGE-M3 + Qwen）和 OpenAI 兼容 Embedding/Chat API
 - Git 历史 query-to-file 评测集生成
 - BM25、向量、混合和图扩展检索消融实验
 - RepoProbe 固定快照下载、问题集适配与一键检索基准
@@ -36,7 +36,23 @@ codeatlas index "D:\path\to\repository"
 codeatlas search "认证失败后在哪里刷新 token" --repo "D:\path\to\repository" --top-k 8
 ```
 
-默认使用零配置的 hashing embedding 和持久化 USearch 索引，适合跑通流程和单元测试。使用真实语义向量时：
+默认使用零配置的 hashing embedding 和持久化 USearch 索引，适合跑通流程和单元测试。推荐使用本地 Ollama + BGE-M3 建立真实语义索引：
+
+```powershell
+ollama pull bge-m3
+$env:CODEATLAS_STATE_DIR = ".codeatlas-ollama"
+$env:CODEATLAS_EMBEDDING_PROVIDER = "ollama"
+codeatlas index "D:\path\to\repository"
+```
+
+`ollama` provider 默认连接 `http://localhost:11434` 并使用 `bge-m3`，无需 API Key。使用独立的 `CODEATLAS_STATE_DIR` 可以避免哈希向量与 BGE-M3 向量混用。也可以显式覆盖模型或地址：
+
+```powershell
+$env:CODEATLAS_EMBEDDING_MODEL = "bge-m3"
+$env:CODEATLAS_EMBEDDING_BASE_URL = "http://localhost:11434"
+```
+
+使用云端或其他 OpenAI 兼容语义向量服务时：
 
 ```powershell
 $env:CODEATLAS_EMBEDDING_PROVIDER = "openai"
@@ -46,10 +62,18 @@ $env:CODEATLAS_EMBEDDING_MODEL = "your-embedding-model"
 codeatlas index "D:\path\to\repository"
 ```
 
-配置支持图片以外的 OpenAI 兼容 Chat API 后进行可溯源问答：
+本地 Ollama 问答使用 OpenAI 兼容接口，可直接复用已安装的 Qwen：
+
+```powershell
+$env:CODEATLAS_CHAT_PROVIDER = "ollama"
+codeatlas ask "用户登录失败时系统会如何重试？" --repo "D:\path\to\repository"
+```
+
+默认模型为 `qwen2.5:7b-instruct`，默认地址为 `http://localhost:11434/v1`。使用云端或其他 OpenAI 兼容 Chat API 时：
 
 ```powershell
 $env:CODEATLAS_CHAT_BASE_URL = "https://your-endpoint.example/v1"
+$env:CODEATLAS_CHAT_PROVIDER = "openai"
 $env:CODEATLAS_CHAT_API_KEY = "..."
 $env:CODEATLAS_CHAT_MODEL = "your-chat-model"
 codeatlas ask "用户登录失败时系统会如何重试？" --repo "D:\path\to\repository"

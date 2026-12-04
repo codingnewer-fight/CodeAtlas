@@ -37,9 +37,12 @@ class RepositoryAnswerer:
         question: str,
         hits: list[SearchHit],
     ) -> AnswerResult:
+        if self.settings.chat_provider not in {"openai", "ollama"}:
+            raise ValueError(f"Unsupported chat provider: {self.settings.chat_provider}")
         if not self.settings.chat_model or not self.settings.chat_api_key:
             raise ValueError(
-                "Configure CODEATLAS_CHAT_MODEL and CODEATLAS_CHAT_API_KEY before using ask"
+                "Configure CODEATLAS_CHAT_MODEL and CODEATLAS_CHAT_API_KEY before using ask, "
+                "or set CODEATLAS_CHAT_PROVIDER=ollama"
             )
         context = self._context(hits)
         response = httpx.post(

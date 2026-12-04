@@ -13,6 +13,7 @@ class Settings:
     embedding_model: str
     embedding_base_url: str
     embedding_api_key: str
+    chat_provider: str
     chat_model: str
     chat_base_url: str
     chat_api_key: str
@@ -23,21 +24,33 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> Settings:
+        embedding_provider = os.getenv("CODEATLAS_EMBEDDING_PROVIDER", "hashing").lower()
+        chat_provider = os.getenv("CODEATLAS_CHAT_PROVIDER", "openai").lower()
+        local_embeddings = embedding_provider == "ollama"
+        local_chat = chat_provider == "ollama"
         return cls(
             state_dir=Path(os.getenv("CODEATLAS_STATE_DIR", ".codeatlas")).resolve(),
             vector_backend=os.getenv("CODEATLAS_VECTOR_BACKEND", "usearch").lower(),
-            embedding_provider=os.getenv("CODEATLAS_EMBEDDING_PROVIDER", "hashing").lower(),
+            embedding_provider=embedding_provider,
             embedding_model=os.getenv(
-                "CODEATLAS_EMBEDDING_MODEL", "text-embedding-3-small"
+                "CODEATLAS_EMBEDDING_MODEL",
+                "bge-m3" if local_embeddings else "text-embedding-3-small",
             ),
             embedding_base_url=os.getenv(
-                "CODEATLAS_EMBEDDING_BASE_URL", "https://api.openai.com/v1"
+                "CODEATLAS_EMBEDDING_BASE_URL",
+                "http://localhost:11434" if local_embeddings else "https://api.openai.com/v1",
             ),
             embedding_api_key=os.getenv("CODEATLAS_EMBEDDING_API_KEY", ""),
-            chat_model=os.getenv("CODEATLAS_CHAT_MODEL", ""),
-            chat_base_url=os.getenv(
-                "CODEATLAS_CHAT_BASE_URL", "https://api.openai.com/v1"
+            chat_provider=chat_provider,
+            chat_model=os.getenv(
+                "CODEATLAS_CHAT_MODEL", "qwen2.5:7b-instruct" if local_chat else ""
             ),
-            chat_api_key=os.getenv("CODEATLAS_CHAT_API_KEY", ""),
+            chat_base_url=os.getenv(
+                "CODEATLAS_CHAT_BASE_URL",
+                "http://localhost:11434/v1" if local_chat else "https://api.openai.com/v1",
+            ),
+            chat_api_key=os.getenv(
+                "CODEATLAS_CHAT_API_KEY", "ollama" if local_chat else ""
+            ),
         )
 

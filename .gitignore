@@ -1,5 +1,6 @@
 .venv/
 .codeatlas/
+.codeatlas-*/
 __pycache__/
 *.py[cod]
 .pytest_cache/
