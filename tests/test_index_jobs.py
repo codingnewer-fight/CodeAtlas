@@ -175,6 +175,10 @@ def test_job_manager_exposes_background_failure_reason(tmp_path: Path) -> None:
         assert finished.status == "failed"
         assert finished.phase == "failed"
         assert finished.error == "RuntimeError: embedding service offline"
+        latest = manager.latest_for(repository)
+        assert latest is not None
+        assert latest.id == submitted.id
+        assert latest.status == "failed"
     finally:
         manager.shutdown()
 

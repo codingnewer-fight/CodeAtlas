@@ -72,3 +72,19 @@ class IndexStats:
     vector_index_removed: int = 0
     elapsed_seconds: float = 0.0
 
+
+@dataclass(slots=True, frozen=True)
+class RepositoryRecord:
+    id: int
+    root_path: str
+    embedding_identity: str
+    index_version: int
+    created_at: str
+    updated_at: str
+    file_count: int
+    chunk_count: int
+    symbol_count: int
+    edge_count: int
+    total_bytes: int
+    languages: dict[str, int]
+

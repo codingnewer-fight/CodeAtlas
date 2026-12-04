@@ -45,7 +45,7 @@
 - [x] Safe incremental resume and ANN invalidation after interrupted writes
 - [x] Streaming grounded answers and multi-turn repository conversations
 - [x] Citation validation and insufficient-evidence refusal in the public API
-- [ ] Repository registration, status and deletion APIs
-- [ ] Web UI for indexing, chat, code previews and retrieval traces
+- [x] Repository registration, status and deletion APIs
+- [x] Web UI for indexing, chat, code previews and retrieval evidence
 - [ ] Docker Compose, health diagnostics and demo assets
 

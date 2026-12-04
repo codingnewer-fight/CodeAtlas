@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from codeatlas.answering import (
@@ -17,9 +18,11 @@ from codeatlas.answering import (
     ConversationTurn,
 )
 from codeatlas.index_jobs import IndexJobManager
+from codeatlas.repository_catalog import repository_payload, source_excerpt
 from codeatlas.runtime import build_runtime
 
 index_jobs = IndexJobManager()
+WEB_DIRECTORY = Path(__file__).parent / "web"
 
 
 @asynccontextmanager
@@ -28,11 +31,17 @@ async def lifespan(_: FastAPI):
     index_jobs.shutdown(wait=False)
 
 
-app = FastAPI(title="CodeAtlas API", version="0.5.0", lifespan=lifespan)
+app = FastAPI(title="CodeAtlas API", version="0.6.0", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=WEB_DIRECTORY), name="static")
 
 
 class IndexRequest(BaseModel):
     repository: str
+
+
+class RepositoryCreateRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=4_000)
+    start_index: bool = True
 
 
 class SearchRequest(BaseModel):
@@ -93,9 +102,123 @@ def _stream_events(events):
         )
 
 
+def _repository_response(runtime, repository_id: int) -> dict[str, object]:
+    record = runtime.storage.repository(repository_id)
+    active = index_jobs.active_for(Path(record.root_path))
+    latest = index_jobs.latest_for(Path(record.root_path))
+    return repository_payload(record, active, latest)
+
+
+@app.get("/", include_in_schema=False)
+def web_app() -> FileResponse:
+    return FileResponse(WEB_DIRECTORY / "index.html")
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.post("/repositories", status_code=201)
+def register_repository(request: RepositoryCreateRequest) -> dict[str, object]:
+    repository = Path(request.path).resolve()
+    if not repository.is_dir():
+        raise HTTPException(status_code=400, detail="Repository path is not a directory")
+    try:
+        runtime = build_runtime()
+        repository_id = runtime.storage.ensure_repository(
+            str(repository), runtime.embedder.identity
+        )
+        if request.start_index:
+            index_jobs.submit(repository)
+        return _repository_response(runtime, repository_id)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+@app.get("/repositories")
+def list_repositories() -> dict[str, object]:
+    runtime = build_runtime()
+    return {
+        "repositories": [
+            repository_payload(
+                record,
+                index_jobs.active_for(Path(record.root_path)),
+                index_jobs.latest_for(Path(record.root_path)),
+            )
+            for record in runtime.storage.repositories()
+        ]
+    }
+
+
+@app.get("/repositories/{repository_id}")
+def get_repository(repository_id: int) -> dict[str, object]:
+    runtime = build_runtime()
+    try:
+        return _repository_response(runtime, repository_id)
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail="Repository not found") from error
+
+
+@app.post("/repositories/{repository_id}/index", status_code=202)
+def reindex_repository(repository_id: int) -> dict[str, object]:
+    runtime = build_runtime()
+    try:
+        record = runtime.storage.repository(repository_id)
+        return index_jobs.submit(Path(record.root_path)).to_dict()
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail="Repository not found") from error
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+@app.delete("/repositories/{repository_id}")
+def delete_repository(repository_id: int) -> dict[str, object]:
+    runtime = build_runtime()
+    try:
+        record = runtime.storage.repository(repository_id)
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail="Repository not found") from error
+    active = index_jobs.active_for(Path(record.root_path))
+    if active is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="Cancel or wait for the active index job before deleting the index",
+        )
+    runtime.storage.delete_repository(repository_id)
+    if runtime.vector_index is not None:
+        runtime.vector_index.invalidate(repository_id)
+    return {
+        "deleted_repository_id": repository_id,
+        "root_path": record.root_path,
+        "source_deleted": False,
+    }
+
+
+@app.get("/repositories/{repository_id}/source")
+def repository_source(
+    repository_id: int,
+    path: str,
+    start_line: int = 1,
+    end_line: int = 1,
+    context_lines: int = 3,
+) -> dict[str, object]:
+    runtime = build_runtime()
+    try:
+        record = runtime.storage.repository(repository_id)
+        return source_excerpt(
+            record,
+            path,
+            start_line=max(1, start_line),
+            end_line=max(1, end_line),
+            context_lines=min(max(0, context_lines), 20),
+        )
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail="Repository not found") from error
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except (OSError, ValueError) as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
 
 
 @app.post("/index")

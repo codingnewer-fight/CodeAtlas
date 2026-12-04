@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="CodeAtlas 本地大型代码仓库检索与可溯源问答工作台" />
+    <title>CodeAtlas Workspace</title>
+    <link rel="stylesheet" href="/static/app.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand-block">
+          <div class="brand-mark" aria-hidden="true">CA</div>
+          <div>
+            <div class="brand-row">
+              <h1>CodeAtlas</h1>
+              <span class="version-badge">v0.6</span>
+            </div>
+            <p>Large repository intelligence workspace</p>
+          </div>
+        </div>
+        <div class="runtime-status" id="runtimeStatus" aria-live="polite">
+          <span class="status-dot"></span>
+          <span>正在连接本地服务</span>
+        </div>
+      </header>
+
+      <aside class="repository-panel panel">
+        <div class="panel-heading">
+          <div>
+            <p class="eyebrow">Repositories</p>
+            <h2>代码仓库</h2>
+          </div>
+          <button class="icon-button" id="refreshRepositories" type="button" title="刷新仓库">
+            刷新
+          </button>
+        </div>
+
+        <form class="add-repository" id="addRepositoryForm">
+          <label for="repositoryPath">本地仓库绝对路径</label>
+          <input
+            id="repositoryPath"
+            name="path"
+            type="text"
+            placeholder="D:\projects\my-repository"
+            autocomplete="off"
+            required
+          />
+          <button class="primary-button" type="submit">添加并索引</button>
+        </form>
+
+        <div class="repository-list" id="repositoryList" aria-live="polite"></div>
+        <div class="empty-state compact" id="repositoryEmpty">
+          <p>还没有仓库</p>
+          <span>添加本地路径后，CodeAtlas 会在后台建立索引。</span>
+        </div>
+      </aside>
+
+      <main class="chat-panel panel">
+        <div class="chat-header">
+          <div class="active-repository">
+            <p class="eyebrow">Active repository</p>
+            <h2 id="activeRepositoryName">选择一个代码仓库</h2>
+            <p id="activeRepositoryPath">索引完成后即可开始多轮问答</p>
+          </div>
+          <div class="header-actions">
+            <button class="secondary-button" id="reindexButton" type="button" disabled>
+              更新索引
+            </button>
+            <button class="danger-button" id="deleteButton" type="button" disabled>
+              删除索引
+            </button>
+          </div>
+        </div>
+
+        <section class="job-card hidden" id="jobCard" aria-live="polite">
+          <div class="job-row">
+            <div>
+              <strong id="jobPhase">准备索引</strong>
+              <span id="jobDetail">等待任务启动</span>
+            </div>
+            <button class="text-button" id="cancelJobButton" type="button">取消任务</button>
+          </div>
+          <div class="progress-track" aria-hidden="true">
+            <div class="progress-value" id="jobProgress"></div>
+          </div>
+        </section>
+
+        <section class="messages" id="messages" aria-live="polite">
+          <div class="welcome-card" id="welcomeCard">
+            <p class="eyebrow">Grounded code chat</p>
+            <h3>从代码证据开始，而不是从模型猜测开始。</h3>
+            <p>
+              询问调用链、错误处理、模块职责或配置来源。回答中的文件与行号可以直接打开查看。
+            </p>
+            <div class="prompt-suggestions">
+              <button type="button" data-prompt="这个仓库的核心执行流程是什么？">核心执行流程</button>
+              <button type="button" data-prompt="错误处理和重试逻辑在哪里？">错误与重试</button>
+              <button type="button" data-prompt="索引任务如何保证中断后的一致性？">索引一致性</button>
+            </div>
+          </div>
+        </section>
+
+        <form class="composer" id="chatForm">
+          <label class="sr-only" for="questionInput">询问当前代码仓库</label>
+          <textarea
+            id="questionInput"
+            rows="2"
+            placeholder="选择已完成索引的仓库后开始提问…"
+            disabled
+          ></textarea>
+          <div class="composer-footer">
+            <span id="composerHint">回答仅使用本次召回的代码证据</span>
+            <button class="primary-button" id="sendButton" type="submit" disabled>发送</button>
+          </div>
+        </form>
+      </main>
+
+      <aside class="inspector-panel panel">
+        <div class="panel-heading inspector-heading">
+          <div>
+            <p class="eyebrow">Evidence inspector</p>
+            <h2>证据与源码</h2>
+          </div>
+          <span class="audit-badge neutral" id="auditBadge">等待回答</span>
+        </div>
+
+        <section class="evidence-section">
+          <h3>本轮召回</h3>
+          <div class="evidence-list" id="evidenceList">
+            <p class="muted">流式回答开始后，召回证据会显示在这里。</p>
+          </div>
+        </section>
+
+        <section class="source-section">
+          <div class="source-heading">
+            <div>
+              <h3 id="sourceTitle">源码预览</h3>
+              <p id="sourceMeta">点击回答中的引用查看上下文</p>
+            </div>
+            <button class="text-button hidden" id="copySourceButton" type="button">复制</button>
+          </div>
+          <div class="source-view" id="sourceView">
+            <div class="source-placeholder">
+              <span>{ }</span>
+              <p>选择一条引用后显示带行号的代码。</p>
+            </div>
+          </div>
+        </section>
+      </aside>
+    </div>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <script src="/static/app.js" defer></script>
+  </body>
+</html>

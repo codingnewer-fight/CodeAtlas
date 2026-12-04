@@ -17,9 +17,10 @@ CodeAtlas 的目标不是把代码简单切块后丢进向量库，而是建立�
 - RepoProbe 固定快照下载、问题集适配与一键检索基准
 - 可查询进度、取消和失败原因的后台索引任务
 - 支持多轮上下文、SSE 流式输出和引用校验的仓库问答
+- 仓库管理、后台索引、流式聊天和源码预览一体化 Web 工作台
 - CLI、FastAPI 与离线评测共用同一检索内核
 
-当前已完成 `v0.5` 应用基础：索引、检索、代码图谱、问答和评测共用同一存储与运行时；真实语义索引可以作为后台任务运行，问答支持多轮上下文、流式传输和引用防幻觉校验。
+当前已完成 `v0.6` 应用闭环：索引、检索、代码图谱、问答和评测共用同一存储与运行时；Web 工作台可以管理本地仓库、观察索引进度、进行多轮流式问答，并从回答引用打开带行号的源码证据。
 
 ## 1. 快速开始
 
@@ -86,6 +87,27 @@ codeatlas ask "用户登录失败时系统会如何重试？" --repo "D:\path\to
 ```powershell
 codeatlas serve --host 127.0.0.1 --port 8000
 ```
+
+启动后访问 [http://127.0.0.1:8000](http://127.0.0.1:8000) 打开本地工作台。页面提供：
+
+- 本地仓库注册、列表和规模统计
+- 后台增量索引、实时进度与取消
+- 多轮 SSE 流式问答和最终引用审计
+- 点击 `[[path:start-end]]` 引用查看源码上下文
+- 删除 CodeAtlas 索引但保留本地源码
+
+仓库管理 API：
+
+```text
+POST   /repositories
+GET    /repositories
+GET    /repositories/{repository_id}
+POST   /repositories/{repository_id}/index
+GET    /repositories/{repository_id}/source
+DELETE /repositories/{repository_id}
+```
+
+`DELETE /repositories/{repository_id}` 只删除 SQLite、FTS 和 USearch 中的索引数据，响应始终包含 `source_deleted=false`；存在活跃索引任务时会返回 `409`，不会与后台写入并发删除。
 
 大型仓库建议使用后台索引 API，提交任务会立即返回 `job_id`：
 

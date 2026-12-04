@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from codeatlas.ann import MAX_VECTOR_KEY, vector_key_for
-from codeatlas.models import CodeChunk, SymbolDefinition, SymbolEdge
+from codeatlas.models import CodeChunk, RepositoryRecord, SymbolDefinition, SymbolEdge
 from codeatlas.text import fts_query, lexical_document
 
 CURRENT_INDEX_VERSION = 4
@@ -184,6 +184,32 @@ class Storage:
         if row is None:
             raise ValueError(f"Repository has not been indexed: {root_path}")
         return int(row["id"])
+
+    def repository(self, repository_id: int) -> RepositoryRecord:
+        with self.connect() as connection:
+            row = connection.execute(
+                self._repository_summary_query("WHERE r.id = ?"),
+                (repository_id,),
+            ).fetchone()
+        if row is None:
+            raise KeyError(repository_id)
+        return self._row_to_repository(row)
+
+    def repositories(self) -> list[RepositoryRecord]:
+        with self.connect() as connection:
+            rows = connection.execute(
+                self._repository_summary_query("ORDER BY r.updated_at DESC, r.id DESC")
+            ).fetchall()
+        return [self._row_to_repository(row) for row in rows]
+
+    def delete_repository(self, repository_id: int) -> RepositoryRecord:
+        record = self.repository(repository_id)
+        with self.connect() as connection:
+            connection.execute(
+                "DELETE FROM chunks_fts WHERE repository_id = ?", (repository_id,)
+            )
+            connection.execute("DELETE FROM repositories WHERE id = ?", (repository_id,))
+        return record
 
     def indexed_files(self, repository_id: int) -> dict[str, str]:
         with self.connect() as connection:
@@ -495,6 +521,45 @@ class Storage:
                 (repository_id,),
             ).fetchall()
         return {str(row["language"]): int(row["file_count"]) for row in rows}
+
+    @staticmethod
+    def _repository_summary_query(suffix: str) -> str:
+        return f"""
+            SELECT
+                r.id,
+                r.root_path,
+                r.embedding_identity,
+                r.index_version,
+                r.created_at,
+                r.updated_at,
+                (SELECT COUNT(*) FROM files f WHERE f.repository_id = r.id) AS file_count,
+                (SELECT COUNT(*) FROM chunks c WHERE c.repository_id = r.id) AS chunk_count,
+                (SELECT COUNT(*) FROM symbols s WHERE s.repository_id = r.id) AS symbol_count,
+                (SELECT COUNT(*) FROM edges e WHERE e.repository_id = r.id) AS edge_count,
+                COALESCE(
+                    (SELECT SUM(f.size_bytes) FROM files f WHERE f.repository_id = r.id),
+                    0
+                ) AS total_bytes
+            FROM repositories r
+            {suffix}
+        """
+
+    def _row_to_repository(self, row: sqlite3.Row) -> RepositoryRecord:
+        repository_id = int(row["id"])
+        return RepositoryRecord(
+            id=repository_id,
+            root_path=str(row["root_path"]),
+            embedding_identity=str(row["embedding_identity"]),
+            index_version=int(row["index_version"]),
+            created_at=str(row["created_at"]),
+            updated_at=str(row["updated_at"]),
+            file_count=int(row["file_count"]),
+            chunk_count=int(row["chunk_count"]),
+            symbol_count=int(row["symbol_count"]),
+            edge_count=int(row["edge_count"]),
+            total_bytes=int(row["total_bytes"]),
+            languages=self.language_counts(repository_id),
+        )
 
     @staticmethod
     def _allocate_vector_key(

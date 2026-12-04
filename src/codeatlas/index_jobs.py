@@ -105,6 +105,23 @@ class IndexJobManager:
             )[:limit]
             return [self._snapshot(record) for record in records]
 
+    def active_for(self, repository: Path) -> IndexJobSnapshot | None:
+        canonical = str(repository.resolve())
+        with self._lock:
+            job_id = self._active_by_repository.get(canonical)
+            return self._snapshot(self._jobs[job_id]) if job_id is not None else None
+
+    def latest_for(self, repository: Path) -> IndexJobSnapshot | None:
+        canonical = str(repository.resolve())
+        with self._lock:
+            matches = [
+                record for record in self._jobs.values() if record.repository == canonical
+            ]
+            if not matches:
+                return None
+            latest = max(matches, key=lambda record: record.created_at)
+            return self._snapshot(latest)
+
     def cancel(self, job_id: str) -> IndexJobSnapshot:
         with self._lock:
             record = self._jobs.get(job_id)
