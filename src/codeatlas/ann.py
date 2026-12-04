@@ -36,6 +36,12 @@ class PersistentVectorIndex:
     def exists(self, repository_id: int) -> bool:
         return self.path_for(repository_id).is_file()
 
+    def invalidate(self, repository_id: int) -> None:
+        """Remove a stale ANN snapshot so retrieval falls back to exact search."""
+        path = self.path_for(repository_id)
+        if path.exists():
+            path.unlink()
+
     def sync(self, repository_id: int, chunks: list[CodeChunk]) -> VectorSyncStats:
         path = self.path_for(repository_id)
         indexed_chunks = [chunk for chunk in chunks if chunk.embedding]

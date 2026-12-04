@@ -1,14 +1,25 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
+from codeatlas.index_jobs import IndexJobManager
 from codeatlas.runtime import build_runtime
 
-app = FastAPI(title="CodeAtlas API", version="0.3.0")
+index_jobs = IndexJobManager()
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    yield
+    index_jobs.shutdown(wait=False)
+
+
+app = FastAPI(title="CodeAtlas API", version="0.4.0", lifespan=lifespan)
 
 
 class IndexRequest(BaseModel):
@@ -37,6 +48,37 @@ def index_repository(request: IndexRequest) -> dict[str, object]:
         return asdict(stats)
     except (OSError, ValueError) as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+@app.post("/index/jobs", status_code=202)
+def start_index_job(request: IndexRequest) -> dict[str, object]:
+    """Queue an index build and return immediately with a pollable job ID."""
+    try:
+        return index_jobs.submit(Path(request.repository)).to_dict()
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+@app.get("/index/jobs")
+def list_index_jobs(limit: int = 50) -> dict[str, object]:
+    limit = max(1, min(limit, 200))
+    return {"jobs": [job.to_dict() for job in index_jobs.list(limit=limit)]}
+
+
+@app.get("/index/jobs/{job_id}")
+def get_index_job(job_id: str) -> dict[str, object]:
+    try:
+        return index_jobs.get(job_id).to_dict()
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail="Index job not found") from error
+
+
+@app.post("/index/jobs/{job_id}/cancel")
+def cancel_index_job(job_id: str) -> dict[str, object]:
+    try:
+        return index_jobs.cancel(job_id).to_dict()
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail="Index job not found") from error
 
 
 @app.post("/search")

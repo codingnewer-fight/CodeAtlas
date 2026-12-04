@@ -15,9 +15,10 @@ CodeAtlas 的目标不是把代码简单切块后丢进向量库，而是建立�
 - Git 历史 query-to-file 评测集生成
 - BM25、向量、混合和图扩展检索消融实验
 - RepoProbe 固定快照下载、问题集适配与一键检索基准
+- 可查询进度、取消和失败原因的后台索引任务
 - CLI、FastAPI 与离线评测共用同一检索内核
 
-当前已完成 `v0.3` 评测基础：索引、检索、代码图谱、问答和评测共用同一存储与运行时，并可从 Git 历史生成可追溯标注、运行检索消融实验。下一阶段是在真实大型仓库上构建持出测试集，再根据失败案例引入 Reranker。
+当前已完成 `v0.4` 应用基础：索引、检索、代码图谱、问答和评测共用同一存储与运行时；真实语义索引可以作为后台任务运行，适合大型仓库和后续 Web UI 接入。
 
 ## 1. 快速开始
 
@@ -84,6 +85,20 @@ codeatlas ask "用户登录失败时系统会如何重试？" --repo "D:\path\to
 ```powershell
 codeatlas serve --host 127.0.0.1 --port 8000
 ```
+
+大型仓库建议使用后台索引 API，提交任务会立即返回 `job_id`：
+
+```powershell
+$body = @{ repository = "D:\path\to\repository" } | ConvertTo-Json
+$job = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/index/jobs" `
+  -ContentType "application/json" -Body $body
+
+Invoke-RestMethod "http://127.0.0.1:8000/index/jobs/$($job.id)"
+Invoke-RestMethod -Method Post `
+  -Uri "http://127.0.0.1:8000/index/jobs/$($job.id)/cancel"
+```
+
+任务状态包括 `queued`、`running`、`completed`、`failed` 和 `cancelled`，响应中包含当前阶段、文件进度、当前文件、统计结果与失败原因。同一仓库的重复提交会复用正在运行的任务；索引执行采用单工作线程，避免多个大型任务同时争用本地模型和索引文件。当前任务元数据保存在服务进程内，服务重启后可重新提交增量索引。
 
 ## 2. 系统架构
 
