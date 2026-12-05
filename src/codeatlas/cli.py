@@ -10,8 +10,10 @@ import typer
 from codeatlas.evaluation import benchmark_ablation, compare_retrievers, evaluate
 from codeatlas.git_history import generate_git_history_cases, write_git_history_dataset
 from codeatlas.repoprobe import DEFAULT_REPOPROBE_URL
+from codeatlas.repoprobe_agent import run_repoprobe_agent
 from codeatlas.repoprobe_benchmark import run_repoprobe_benchmark
 from codeatlas.repoprobe_qa import run_repoprobe_question_traces
+from codeatlas.repoprobe_scoring import run_repoprobe_checklist_scoring
 from codeatlas.retrieval import HybridRetriever, build_ablation_retrievers
 from codeatlas.runtime import build_runtime
 
@@ -265,6 +267,70 @@ def trace_repoprobe_command(
         max_questions=max_questions,
         preview_characters=preview_characters,
         generate_answers=answer,
+        progress=lambda message: typer.echo(f"[CodeAtlas] {message}"),
+    )
+    _emit_json(summary.to_dict(), None)
+
+
+@app.command("repoprobe-agent")
+def repoprobe_agent_command(
+    prompt_file: Annotated[
+        Path,
+        typer.Option("--prompt-file", exists=True, dir_okay=False, readable=True),
+    ],
+    repository: Annotated[
+        Path,
+        typer.Option("--repo", exists=True, file_okay=False),
+    ] = Path("/app/repo"),
+    state_dir: Annotated[Path, typer.Option("--state-dir", file_okay=False)] = Path(
+        "/app/.codeatlas"
+    ),
+    gateway_url: Annotated[str | None, typer.Option("--gateway-url")] = None,
+    model: Annotated[str | None, typer.Option("--model")] = None,
+    top_k: Annotated[int, typer.Option(min=1, max=50)] = 12,
+    update_index: Annotated[bool, typer.Option("--index/--no-index")] = True,
+) -> None:
+    """Answer one question through RepoProbe's stdout-only agent contract."""
+    result = run_repoprobe_agent(
+        prompt_file,
+        repository,
+        state_dir=state_dir,
+        gateway_url=gateway_url,
+        model=model,
+        top_k=top_k,
+        update_index=update_index,
+        progress=lambda message: typer.echo(f"[CodeAtlas] {message}", err=True),
+    )
+    typer.echo(result.answer)
+
+
+@app.command("score-repoprobe")
+def score_repoprobe_command(
+    repository: Annotated[
+        str, typer.Argument(help="RepoProbe repository name, for example adk-python")
+    ],
+    workspace: Annotated[Path, typer.Option("--workspace", exists=True, file_okay=False)],
+    catalog: Annotated[
+        Path | None,
+        typer.Option("--catalog", exists=True, file_okay=False),
+    ] = None,
+    catalog_url: Annotated[str, typer.Option("--catalog-url")] = DEFAULT_REPOPROBE_URL,
+    answers: Annotated[
+        Path | None,
+        typer.Option("--answers", exists=True, dir_okay=False),
+    ] = None,
+    scoring_model: Annotated[str | None, typer.Option("--scoring-model")] = None,
+    iterations: Annotated[int, typer.Option(min=1, max=10)] = 1,
+) -> None:
+    """Score generated RepoProbe answers against the official checklists."""
+    summary = run_repoprobe_checklist_scoring(
+        repository,
+        workspace,
+        catalog_root=catalog,
+        catalog_url=catalog_url,
+        answers_path=answers,
+        scoring_model=scoring_model,
+        iterations=iterations,
         progress=lambda message: typer.echo(f"[CodeAtlas] {message}"),
     )
     _emit_json(summary.to_dict(), None)

@@ -30,7 +30,7 @@
 - [x] BM25/vector/hybrid/graph ablation runner with unified metrics
 - [x] RepoProbe catalog adapter, pinned repository fetch and one-command benchmark
 - [x] RepoProbe question retrieval traces and optional grounded-answer export
-- [ ] RepoProbe agent-contract integration and checklist scoring
+- [x] RepoProbe agent-contract integration and checklist scoring
 - [ ] Hard-negative mining from real repository queries
 - [ ] Code retrieval model fine-tuning
 - [ ] Query rewriting and multi-query retrieval ablations

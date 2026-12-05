@@ -1,0 +1,6 @@
+# Append this after `COPY . /app` in RepoProbe/agent_configs/Dockerfile.
+# The index is built into the per-repository image and reused by every question container.
+ENV CODEATLAS_STATE_DIR=/app/.codeatlas \
+    CODEATLAS_EMBEDDING_PROVIDER=hashing \
+    CODEATLAS_VECTOR_BACKEND=usearch
+RUN codeatlas index /app/repo

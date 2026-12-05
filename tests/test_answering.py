@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -99,10 +100,36 @@ def test_multiturn_answer_uses_history_for_retrieval_and_generation(
         "assistant",
         "user",
     ]
+    assert messages[-1]["content"].rfind("Current question:") > messages[-1][
+        "content"
+    ].rfind("Current repository excerpts:")
+    assert "exact [[path:start-end]] marker" in messages[-1]["content"]
     assert result.grounded is True
     assert result.refusal_reason is None
     assert result.citation_audit is not None
     assert result.citation_audit.valid == ("src/auth.py:10-20",)
+
+
+def test_answerer_accepts_explicit_completions_endpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = replace(
+        _settings(tmp_path),
+        chat_completions_url="http://127.0.0.1:8730/api/chat",
+    )
+    answerer = RepositoryAnswerer(_Retriever([_hit()]), settings)
+    requested: list[str] = []
+
+    def fake_post(url: str, **kwargs: object) -> httpx.Response:
+        del kwargs
+        requested.append(url)
+        return _chat_response("It retries login [[src/auth.py:10-20]].")
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    result = answerer.answer_from_hits("What does it call?", [_hit()])
+
+    assert result.grounded is True
+    assert requested == ["http://127.0.0.1:8730/api/chat"]
 
 
 @pytest.mark.parametrize(

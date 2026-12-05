@@ -17,10 +17,17 @@ class Settings:
     chat_model: str
     chat_base_url: str
     chat_api_key: str
+    chat_completions_url: str = ""
 
     @property
     def database_path(self) -> Path:
         return self.state_dir / "codeatlas.db"
+
+    @property
+    def resolved_chat_completions_url(self) -> str:
+        if self.chat_completions_url:
+            return self.chat_completions_url
+        return f"{self.chat_base_url.rstrip('/')}/chat/completions"
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -52,5 +59,6 @@ class Settings:
             chat_api_key=os.getenv(
                 "CODEATLAS_CHAT_API_KEY", "ollama" if local_chat else ""
             ),
+            chat_completions_url=os.getenv("CODEATLAS_CHAT_COMPLETIONS_URL", ""),
         )
 

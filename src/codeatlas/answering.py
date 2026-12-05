@@ -100,7 +100,7 @@ class RepositoryAnswerer:
         messages = self._messages(question, hits, self._history(history))
         try:
             response = httpx.post(
-                f"{self.settings.chat_base_url.rstrip('/')}/chat/completions",
+                self.settings.resolved_chat_completions_url,
                 headers={"Authorization": f"Bearer {self.settings.chat_api_key}"},
                 json={
                     "model": self.settings.chat_model,
@@ -137,7 +137,7 @@ class RepositoryAnswerer:
         try:
             with httpx.stream(
                 "POST",
-                f"{self.settings.chat_base_url.rstrip('/')}/chat/completions",
+                self.settings.resolved_chat_completions_url,
                 headers={"Authorization": f"Bearer {self.settings.chat_api_key}"},
                 json={
                     "model": self.settings.chat_model,
@@ -218,8 +218,10 @@ class RepositoryAnswerer:
             {
                 "role": "user",
                 "content": (
+                    f"Current repository excerpts:\n{self._context(hits)}\n\n"
                     f"Current question:\n{question}\n\n"
-                    f"Current repository excerpts:\n{self._context(hits)}"
+                    "Answer only the current question. Cite every code claim with the exact "
+                    "[[path:start-end]] marker shown above."
                 ),
             }
         )

@@ -1,0 +1,5 @@
+# Append this to RepoProbe/agent_configs/Dockerfile.base, then rebuild the base image.
+# Pin CODEATLAS_REF to the exact commit used by a published benchmark.
+ARG CODEATLAS_REF=main
+RUN pip install --no-cache-dir \
+    "git+https://github.com/codingnewer-fight/CodeAtlas.git@${CODEATLAS_REF}"

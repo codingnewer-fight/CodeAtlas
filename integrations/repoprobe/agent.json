@@ -1,0 +1,18 @@
+{
+  "command": "codeatlas repoprobe-agent --prompt-file /tmp/prompt/prompt.txt --repo /app/repo --state-dir /app/.codeatlas --top-k 12",
+  "start_model_gateway": true,
+  "gateway_startup_seconds": 3,
+  "passthrough_env": [
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+    "OPENAI_TIMEOUT",
+    "OPENAI_ORG_ID",
+    "OPENAI_SCORING_API_KEY",
+    "OPENAI_SCORING_BASE_URL"
+  ],
+  "env": {
+    "CODEATLAS_EMBEDDING_PROVIDER": "hashing",
+    "CODEATLAS_VECTOR_BACKEND": "usearch"
+  },
+  "stdout_filters": []
+}

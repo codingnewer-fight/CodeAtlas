@@ -83,6 +83,20 @@ codeatlas trace-repoprobe adk-python `
 
 Answer mode audits every `[[path:start-end]]` marker against the retrieved evidence and reports missing or invented citations. Citation validity does not imply factual correctness; RepoProbe checklist scoring remains a separate stage.
 
-## Next integration step
+## Agent contract and checklist scoring
 
-The next stage will return generated answers through RepoProbe's agent contract and run checklist scoring. Retrieval quality, citation validity and answer correctness must remain separate metrics.
+CodeAtlas now includes a stdout-only `repoprobe-agent` entrypoint compatible with RepoProbe's container contract and an `integrations/repoprobe/agent.json` declaration. The per-repository Docker image should prebuild `/app/.codeatlas` once so question containers reuse the same index instead of indexing the repository for every question.
+
+After producing grounded answer traces, configure a separate OpenAI-compatible judge and run:
+
+```powershell
+$env:CODEATLAS_SCORING_MODEL = "qwen2.5:14b-instruct"
+$env:CODEATLAS_SCORING_BASE_URL = "http://localhost:11434/v1"
+$env:CODEATLAS_SCORING_API_KEY = "ollama"
+
+codeatlas score-repoprobe adk-python `
+  --workspace "D:\benchmarks\CodeAtlas" `
+  --iterations 3
+```
+
+The scorer writes per-question attempts plus aggregate normalized score, failure count, hallucination rate and citation-grounded rate. Retrieval quality, citation validity and answer correctness remain separate metrics. Full container setup and interpretation guidance are in [REPOPROBE_AGENT.md](REPOPROBE_AGENT.md).

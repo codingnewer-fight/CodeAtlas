@@ -15,12 +15,13 @@ CodeAtlas 的目标不是把代码简单切块后丢进向量库，而是建立�
 - Git 历史 query-to-file 评测集生成
 - BM25、向量、混合和图扩展检索消融实验
 - RepoProbe 固定快照下载、问题集适配与一键检索基准
+- RepoProbe Agent 容器合约适配、Checklist judge 评分与幻觉统计
 - 可查询进度、取消和失败原因的后台索引任务
 - 支持多轮上下文、SSE 流式输出和引用校验的仓库问答
 - 仓库管理、后台索引、流式聊天和源码预览一体化 Web 工作台
 - CLI、FastAPI 与离线评测共用同一检索内核
 
-当前已完成 `v0.6` 应用闭环：索引、检索、代码图谱、问答和评测共用同一存储与运行时；Web 工作台可以管理本地仓库、观察索引进度、进行多轮流式问答，并从回答引用打开带行号的源码证据。
+当前已完成 `v0.7` 应用与评测闭环：索引、检索、代码图谱、问答和评测共用同一存储与运行时；Web 工作台可以管理本地仓库、观察索引进度、进行多轮流式问答，并从回答引用打开带行号的源码证据。CodeAtlas 还可以作为 RepoProbe Agent 运行，并将检索、引用校验和 Checklist 答案评分拆成独立指标。
 
 ## 1. 快速开始
 
@@ -202,13 +203,17 @@ codeatlas benchmark-repoprobe adk-python `
 codeatlas trace-repoprobe adk-python `
   --workspace "D:\benchmarks\CodeAtlas" `
   --top-k 10 --retrieve-only
+
+codeatlas score-repoprobe adk-python `
+  --workspace "D:\benchmarks\CodeAtlas" `
+  --scoring-model qwen2.5:14b-instruct --iterations 3
 ```
 
 输出 Hit Rate@K、Recall@K、MRR、nDCG@K、P50/P95 延迟和逐查询失败详情。`benchmark-ann` 对比 HNSW 与精确余弦检索；`benchmark-ablation` 使用相同标注对比 BM25、向量、两路混合和图扩展混合检索。
 
 Git 历史标注是可扩展的弱监督数据，不等同于人工审核的 Issue-to-File 测试集。正式实验前应审核测试集，并记录被索引的 Git 快照，详见 [docs/EVALUATION.md](docs/EVALUATION.md)。
 
-RepoProbe 一键基准的工作区结构、固定 commit 策略和结果解读见 [docs/REPOPROBE.md](docs/REPOPROBE.md)。目标仓库、索引和数据集不提交到 CodeAtlas 源码仓库。
+RepoProbe 一键基准的工作区结构、固定 commit 策略和结果解读见 [docs/REPOPROBE.md](docs/REPOPROBE.md)。Agent 容器接入、镜像内预建索引和 Checklist judge 配置见 [docs/REPOPROBE_AGENT.md](docs/REPOPROBE_AGENT.md)。目标仓库、索引和数据集不提交到 CodeAtlas 源码仓库。
 
 首次真实仓库运行见 [google/adk-python pilot benchmark](docs/benchmarks/ADK_PILOT.md)。该报告明确保留了弱标注和小测试集限制，不将 pilot 数字当作正式结论。
 
