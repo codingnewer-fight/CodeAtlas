@@ -105,9 +105,10 @@ class RepositoryAnswerer:
                 json={
                     "model": self.settings.chat_model,
                     "temperature": 0.1,
+                    "max_tokens": self.settings.chat_max_tokens,
                     "messages": messages,
                 },
-                timeout=180,
+                timeout=self.settings.chat_timeout_seconds,
             )
             response.raise_for_status()
             answer = response.json()["choices"][0]["message"]["content"]
@@ -142,10 +143,11 @@ class RepositoryAnswerer:
                 json={
                     "model": self.settings.chat_model,
                     "temperature": 0.1,
+                    "max_tokens": self.settings.chat_max_tokens,
                     "messages": messages,
                     "stream": True,
                 },
-                timeout=180,
+                timeout=self.settings.chat_timeout_seconds,
             ) as response:
                 response.raise_for_status()
                 for line in response.iter_lines():

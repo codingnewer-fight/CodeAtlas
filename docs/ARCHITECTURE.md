@@ -14,6 +14,10 @@
 | `retrieval.py` | BM25/vector/graph candidate generation and weighted RRF |
 | `answering.py` | Citation-preserving context construction and grounded generation |
 | `evaluation.py` | File-level Recall@K, MRR and latency measurement |
+| `repoprobe_qa.py` | Per-question retrieval/answer traces with atomic checkpoints and resume |
+| `repoprobe_scoring.py` | Strict checklist judge parsing, scoring checkpoints and resume |
+| `repoprobe_analysis.py` | Aggregate failure taxonomy and reproducible Markdown reports |
+| `progress.py` | Throttled human-readable milestones for large indexes |
 
 ## Incremental indexing
 

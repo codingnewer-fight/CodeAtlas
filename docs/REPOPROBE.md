@@ -78,7 +78,7 @@ $env:CODEATLAS_CHAT_MODEL = "your-chat-model"
 
 codeatlas trace-repoprobe adk-python `
   --workspace "D:\benchmarks\CodeAtlas" `
-  --top-k 10 --answer
+  --top-k 10 --answer --resume --answer-attempts 2
 ```
 
 Answer mode audits every `[[path:start-end]]` marker against the retrieved evidence and reports missing or invented citations. Citation validity does not imply factual correctness; RepoProbe checklist scoring remains a separate stage.
@@ -96,7 +96,9 @@ $env:CODEATLAS_SCORING_API_KEY = "ollama"
 
 codeatlas score-repoprobe adk-python `
   --workspace "D:\benchmarks\CodeAtlas" `
-  --iterations 3
+  --iterations 3 --resume
 ```
 
-The scorer writes per-question attempts plus aggregate normalized score, failure count, hallucination rate and citation-grounded rate. Retrieval quality, citation validity and answer correctness remain separate metrics. Full container setup and interpretation guidance are in [REPOPROBE_AGENT.md](REPOPROBE_AGENT.md).
+The scorer writes per-question attempts plus aggregate normalized score, failure count, hallucination rate and citation-grounded rate. Both answer and scoring jobs checkpoint after every question and can resume failed runs.
+
+Run `analyze-repoprobe` after scoring to generate an automatic failure taxonomy and aggregate Markdown report. Retrieval quality, citation validity and answer correctness remain separate metrics. Full container setup and interpretation guidance are in [REPOPROBE_AGENT.md](REPOPROBE_AGENT.md); the first complete local run is documented in [ADK_LARGE_REPO_V080.md](benchmarks/ADK_LARGE_REPO_V080.md).

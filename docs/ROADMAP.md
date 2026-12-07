@@ -34,8 +34,10 @@
 - [ ] Hard-negative mining from real repository queries
 - [ ] Code retrieval model fine-tuning
 - [ ] Query rewriting and multi-query retrieval ablations
+- [x] Reproducible 1,200-file large-repository benchmark with BGE-M3 and local Qwen
 - [ ] Reviewed large-repository benchmark with Recall@K, MRR, nDCG and latency
-- [ ] Automatic failure taxonomy and trace viewer
+- [x] Automatic failure taxonomy and JSON/Markdown aggregate report
+- [ ] Interactive trace viewer
 
 ## v0.4 - Agent/RAG application
 
@@ -47,5 +49,6 @@
 - [x] Citation validation and insufficient-evidence refusal in the public API
 - [x] Repository registration, status and deletion APIs
 - [x] Web UI for indexing, chat, code previews and retrieval evidence
+- [x] Long-running evaluation checkpoints, retries and resume
 - [ ] Docker Compose, health diagnostics and demo assets
 

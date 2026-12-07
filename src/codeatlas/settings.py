@@ -18,6 +18,8 @@ class Settings:
     chat_base_url: str
     chat_api_key: str
     chat_completions_url: str = ""
+    chat_timeout_seconds: float = 180.0
+    chat_max_tokens: int = 2048
 
     @property
     def database_path(self) -> Path:
@@ -60,5 +62,9 @@ class Settings:
                 "CODEATLAS_CHAT_API_KEY", "ollama" if local_chat else ""
             ),
             chat_completions_url=os.getenv("CODEATLAS_CHAT_COMPLETIONS_URL", ""),
+            chat_timeout_seconds=float(
+                os.getenv("CODEATLAS_CHAT_TIMEOUT_SECONDS", "180")
+            ),
+            chat_max_tokens=int(os.getenv("CODEATLAS_CHAT_MAX_TOKENS", "2048")),
         )
 

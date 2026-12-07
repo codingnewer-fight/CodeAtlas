@@ -8,8 +8,10 @@ from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
+from codeatlas.answering import ChatProviderError
 from codeatlas.grounding import CitationAudit, audit_citations
 from codeatlas.models import SearchHit
+from codeatlas.progress import index_progress_reporter
 from codeatlas.repoprobe import (
     DEFAULT_REPOPROBE_URL,
     RepoProbeCatalog,
@@ -50,6 +52,8 @@ class QuestionTrace:
     answer: str | None = None
     answer_latency_ms: float | None = None
     citation_audit: CitationAudit | None = None
+    answer_attempts: int = 0
+    answer_error: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -72,6 +76,8 @@ class QuestionTraceSummary:
     answered_questions: int
     answers_with_citations: int
     answers_with_invalid_citations: int
+    answer_failures: int
+    resumed_questions: int
     paths: dict[str, str]
 
     def to_dict(self) -> dict[str, object]:
@@ -125,6 +131,63 @@ def _write_jsonl(traces: list[QuestionTrace], output: Path) -> None:
     temporary.replace(output)
 
 
+def _load_jsonl(output: Path) -> list[QuestionTrace]:
+    if not output.is_file():
+        return []
+    traces: list[QuestionTrace] = []
+    for line_number, line in enumerate(
+        output.read_text(encoding="utf-8").splitlines(), start=1
+    ):
+        if not line.strip():
+            continue
+        try:
+            payload = json.loads(line)
+            evidence = tuple(EvidenceTrace(**item) for item in payload["evidence"])
+            audit_payload = payload.get("citation_audit")
+            audit = (
+                CitationAudit(
+                    cited=tuple(audit_payload.get("cited", ())),
+                    valid=tuple(audit_payload.get("valid", ())),
+                    invalid=tuple(audit_payload.get("invalid", ())),
+                    precision=float(audit_payload.get("precision", 0.0)),
+                )
+                if isinstance(audit_payload, dict)
+                else None
+            )
+            traces.append(
+                QuestionTrace(
+                    question_id=str(payload["question_id"]),
+                    discussion_id=str(payload["discussion_id"]),
+                    taxonomy=str(payload["taxonomy"]),
+                    difficulty=str(payload["difficulty"]),
+                    question=str(payload["question"]),
+                    reference_answer=str(payload["reference_answer"]),
+                    checklist=str(payload["checklist"]),
+                    retrieval_latency_ms=float(payload["retrieval_latency_ms"]),
+                    distinct_files=int(payload["distinct_files"]),
+                    evidence=evidence,
+                    answer=(str(payload["answer"]) if payload.get("answer") else None),
+                    answer_latency_ms=(
+                        float(payload["answer_latency_ms"])
+                        if payload.get("answer_latency_ms") is not None
+                        else None
+                    ),
+                    citation_audit=audit,
+                    answer_attempts=int(payload.get("answer_attempts", 0)),
+                    answer_error=(
+                        str(payload["answer_error"])
+                        if payload.get("answer_error")
+                        else None
+                    ),
+                )
+            )
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
+            raise ValueError(
+                f"Invalid RepoProbe trace checkpoint at {output}:{line_number}: {error}"
+            ) from error
+    return traces
+
+
 def _question_trace(
     question: RepoProbeQuestion,
     hits: list[SearchHit],
@@ -133,6 +196,8 @@ def _question_trace(
     preview_characters: int,
     answer: str | None,
     answer_latency_ms: float | None,
+    answer_attempts: int = 0,
+    answer_error: str | None = None,
 ) -> QuestionTrace:
     return QuestionTrace(
         question_id=question.question_id,
@@ -148,6 +213,8 @@ def _question_trace(
         answer=answer,
         answer_latency_ms=answer_latency_ms,
         citation_audit=audit_citations(answer, hits) if answer is not None else None,
+        answer_attempts=answer_attempts,
+        answer_error=answer_error,
     )
 
 
@@ -161,6 +228,8 @@ def run_repoprobe_question_traces(
     max_questions: int | None = None,
     preview_characters: int = 800,
     generate_answers: bool = False,
+    resume_answers: bool = True,
+    answer_attempts: int = 2,
     progress: Callable[[str], None] | None = None,
 ) -> QuestionTraceSummary:
     workspace = workspace.resolve()
@@ -177,6 +246,8 @@ def run_repoprobe_question_traces(
         questions = questions[:max_questions]
     if not questions:
         raise ValueError("No RepoProbe questions selected")
+    if answer_attempts < 1:
+        raise ValueError("Answer attempts must be at least 1")
 
     repository_path = prepare_pinned_repository(repository, workspace)
     snapshot_name = repository.snapshot_commit[:12]
@@ -191,19 +262,55 @@ def run_repoprobe_question_traces(
             "trace-repoprobe --answer"
         )
     notify("Ensuring the pinned repository index is current")
-    runtime.indexer.index(repository_path)
+    runtime.indexer.index(
+        repository_path,
+        progress=index_progress_reporter(notify),
+    )
 
+    mode = "answers" if generate_answers else "traces"
+    traces_path = result_dir / f"repoprobe-question-{mode}.jsonl"
+    summary_path = result_dir / f"repoprobe-question-{mode}-summary.json"
+    existing = _load_jsonl(traces_path) if generate_answers and resume_answers else []
+    resumable = {
+        trace.question_id: trace
+        for trace in existing
+        if trace.answer is not None and trace.answer_error is None
+    }
+    resumed_questions = 0
     traces: list[QuestionTrace] = []
     for index, question in enumerate(questions, start=1):
+        if question.question_id in resumable:
+            notify(
+                f"Resuming RepoProbe answer {index}/{len(questions)}: "
+                f"{question.question_id}"
+            )
+            traces.append(resumable[question.question_id])
+            resumed_questions += 1
+            continue
         notify(f"Tracing RepoProbe question {index}/{len(questions)}: {question.question_id}")
         started = time.perf_counter()
         hits = runtime.retriever.search(repository_path, question.question, top_k=top_k)
         retrieval_latency_ms = (time.perf_counter() - started) * 1000
         answer: str | None = None
         answer_latency_ms: float | None = None
+        attempts_used = 0
+        answer_error: str | None = None
         if generate_answers:
             answer_started = time.perf_counter()
-            answer = runtime.answerer.answer_from_hits(question.question, hits).answer
+            for attempt in range(1, answer_attempts + 1):
+                attempts_used = attempt
+                try:
+                    answer = runtime.answerer.answer_from_hits(
+                        question.question, hits
+                    ).answer
+                    answer_error = None
+                    break
+                except ChatProviderError as error:
+                    answer_error = str(error)
+                    notify(
+                        f"Answer attempt {attempt}/{answer_attempts} failed for "
+                        f"{question.question_id}: {error}"
+                    )
             answer_latency_ms = (time.perf_counter() - answer_started) * 1000
         traces.append(
             _question_trace(
@@ -213,12 +320,12 @@ def run_repoprobe_question_traces(
                 preview_characters=preview_characters,
                 answer=answer,
                 answer_latency_ms=answer_latency_ms,
+                answer_attempts=attempts_used,
+                answer_error=answer_error,
             )
         )
+        _write_jsonl(traces, traces_path)
 
-    mode = "answers" if generate_answers else "traces"
-    traces_path = result_dir / f"repoprobe-question-{mode}.jsonl"
-    summary_path = result_dir / f"repoprobe-question-{mode}-summary.json"
     _write_jsonl(traces, traces_path)
     latencies = [trace.retrieval_latency_ms for trace in traces]
     evidence = [item for trace in traces for item in trace.evidence]
@@ -234,6 +341,13 @@ def run_repoprobe_question_traces(
             "embedding_identity": runtime.embedder.identity,
             "vector_backend": runtime.settings.vector_backend,
             "chat_model": runtime.settings.chat_model if generate_answers else "",
+            "chat_timeout_seconds": (
+                runtime.settings.chat_timeout_seconds if generate_answers else 0
+            ),
+            "chat_max_tokens": (
+                runtime.settings.chat_max_tokens if generate_answers else 0
+            ),
+            "answer_attempts": answer_attempts if generate_answers else 0,
             "repoprobe_catalog_commit": catalog_revision(catalog_path),
             "top_k": top_k,
             "mode": mode,
@@ -255,6 +369,8 @@ def run_repoprobe_question_traces(
             bool(trace.citation_audit and trace.citation_audit.invalid)
             for trace in answered
         ),
+        answer_failures=sum(bool(trace.answer_error) for trace in traces),
+        resumed_questions=resumed_questions,
         paths={
             "repository": str(repository_path),
             "state": str(state_dir),

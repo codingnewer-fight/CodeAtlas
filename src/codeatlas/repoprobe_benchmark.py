@@ -10,6 +10,7 @@ from pathlib import Path
 from codeatlas.evaluation import benchmark_ablation
 from codeatlas.git_history import generate_git_history_cases, write_git_history_dataset
 from codeatlas.models import IndexStats
+from codeatlas.progress import index_progress_reporter
 from codeatlas.repoprobe import (
     DEFAULT_REPOPROBE_URL,
     RepoProbeCatalog,
@@ -121,7 +122,10 @@ def run_repoprobe_benchmark(
     cold_start = not (state_dir / "codeatlas.db").exists()
     runtime = build_runtime(replace(base_settings, state_dir=state_dir))
     notify("Indexing pinned repository snapshot")
-    index_stats: IndexStats = runtime.indexer.index(repository_path)
+    index_stats: IndexStats = runtime.indexer.index(
+        repository_path,
+        progress=index_progress_reporter(notify),
+    )
 
     repository_id = runtime.storage.repository_id(str(repository_path.resolve()))
     symbols, edges = runtime.storage.graph_counts(repository_id)

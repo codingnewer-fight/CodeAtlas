@@ -94,6 +94,8 @@ def test_multiturn_answer_uses_history_for_retrieval_and_generation(
     assert "refresh_token" in retriever.query
     assert "What does it call?" in retriever.query
     messages = request["json"]["messages"]
+    assert request["json"]["max_tokens"] == 2048
+    assert request["timeout"] == 180.0
     assert [message["role"] for message in messages] == [
         "system",
         "user",

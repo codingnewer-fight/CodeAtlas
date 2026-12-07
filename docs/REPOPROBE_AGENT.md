@@ -58,7 +58,7 @@ $env:CODEATLAS_CHAT_MODEL = "qwen2.5:14b-instruct"
 
 codeatlas trace-repoprobe adk-python `
   --workspace "D:\benchmarks\CodeAtlas" `
-  --top-k 12 --answer
+  --top-k 12 --answer --resume --answer-attempts 2
 ```
 
 Configure a judge separately. A different judge model is preferred; using the answer model as its own judge must be disclosed.
@@ -70,7 +70,7 @@ $env:CODEATLAS_SCORING_API_KEY = "ollama"
 
 codeatlas score-repoprobe adk-python `
   --workspace "D:\benchmarks\CodeAtlas" `
-  --iterations 3
+  --iterations 3 --resume
 ```
 
 Outputs are written beside the answer traces:
@@ -79,10 +79,22 @@ Outputs are written beside the answer traces:
 results/google__adk-python/<snapshot>/
 ├── repoprobe-question-answers.jsonl
 ├── repoprobe-checklist-scores.jsonl
-└── repoprobe-checklist-summary.json
+├── repoprobe-checklist-summary.json
+├── repoprobe-failure-analysis.json
+└── repoprobe-benchmark-report.md
 ```
 
 Each judge response must be strict JSON with integer component scores. CodeAtlas rejects fractional values, inconsistent totals, missing reasons and invalid boolean hallucination flags. Failed judge calls remain visible and do not silently become zero-score answers.
+
+Answer and scoring runs atomically rewrite their JSONL checkpoint after every question. `--resume` skips completed rows and retries failed rows; use `--restart` when changing the model, Top-K or prompt configuration. Long local generations can be bounded with `CODEATLAS_CHAT_MAX_TOKENS`, `CODEATLAS_CHAT_TIMEOUT_SECONDS`, `CODEATLAS_SCORING_MAX_TOKENS` and `CODEATLAS_SCORING_TIMEOUT_SECONDS`.
+
+Generate an aggregate failure taxonomy and Markdown report after scoring:
+
+```powershell
+codeatlas analyze-repoprobe adk-python `
+  --workspace "D:\benchmarks\CodeAtlas" `
+  --catalog "D:\benchmarks\CodeAtlas\sources\RepoProbe"
+```
 
 ## 4. Interpret the metrics separately
 

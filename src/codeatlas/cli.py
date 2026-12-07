@@ -9,8 +9,10 @@ import typer
 
 from codeatlas.evaluation import benchmark_ablation, compare_retrievers, evaluate
 from codeatlas.git_history import generate_git_history_cases, write_git_history_dataset
+from codeatlas.progress import index_progress_reporter
 from codeatlas.repoprobe import DEFAULT_REPOPROBE_URL
 from codeatlas.repoprobe_agent import run_repoprobe_agent
+from codeatlas.repoprobe_analysis import analyze_repoprobe_results
 from codeatlas.repoprobe_benchmark import run_repoprobe_benchmark
 from codeatlas.repoprobe_qa import run_repoprobe_question_traces
 from codeatlas.repoprobe_scoring import run_repoprobe_checklist_scoring
@@ -33,7 +35,12 @@ def _emit_json(payload: dict[str, object], output: Path | None) -> None:
 @app.command()
 def index(repository: Annotated[Path, typer.Argument(exists=True, file_okay=False)]) -> None:
     """Create or incrementally update an index."""
-    stats = build_runtime().indexer.index(repository)
+    stats = build_runtime().indexer.index(
+        repository,
+        progress=index_progress_reporter(
+            lambda message: typer.echo(f"[CodeAtlas] {message}", err=True)
+        ),
+    )
     typer.echo(json.dumps(asdict(stats), ensure_ascii=False, indent=2))
 
 
@@ -256,6 +263,8 @@ def trace_repoprobe_command(
     max_questions: Annotated[int | None, typer.Option(min=1)] = None,
     preview_characters: Annotated[int, typer.Option(min=0, max=5000)] = 800,
     answer: Annotated[bool, typer.Option("--answer/--retrieve-only")] = False,
+    resume_answers: Annotated[bool, typer.Option("--resume/--restart")] = True,
+    answer_attempts: Annotated[int, typer.Option(min=1, max=5)] = 2,
 ) -> None:
     """Trace RepoProbe question retrieval and optionally generate grounded answers."""
     summary = run_repoprobe_question_traces(
@@ -267,6 +276,8 @@ def trace_repoprobe_command(
         max_questions=max_questions,
         preview_characters=preview_characters,
         generate_answers=answer,
+        resume_answers=resume_answers,
+        answer_attempts=answer_attempts,
         progress=lambda message: typer.echo(f"[CodeAtlas] {message}"),
     )
     _emit_json(summary.to_dict(), None)
@@ -321,6 +332,7 @@ def score_repoprobe_command(
     ] = None,
     scoring_model: Annotated[str | None, typer.Option("--scoring-model")] = None,
     iterations: Annotated[int, typer.Option(min=1, max=10)] = 1,
+    resume_scores: Annotated[bool, typer.Option("--resume/--restart")] = True,
 ) -> None:
     """Score generated RepoProbe answers against the official checklists."""
     summary = run_repoprobe_checklist_scoring(
@@ -331,7 +343,28 @@ def score_repoprobe_command(
         answers_path=answers,
         scoring_model=scoring_model,
         iterations=iterations,
+        resume_scores=resume_scores,
         progress=lambda message: typer.echo(f"[CodeAtlas] {message}"),
+    )
+    _emit_json(summary.to_dict(), None)
+
+
+@app.command("analyze-repoprobe")
+def analyze_repoprobe_command(
+    repository: Annotated[
+        str, typer.Argument(help="RepoProbe repository name, for example adk-python")
+    ],
+    workspace: Annotated[Path, typer.Option("--workspace", exists=True, file_okay=False)],
+    catalog: Annotated[
+        Path,
+        typer.Option("--catalog", exists=True, file_okay=False),
+    ],
+) -> None:
+    """Build an aggregate failure taxonomy and Markdown benchmark report."""
+    summary = analyze_repoprobe_results(
+        repository,
+        workspace,
+        catalog_root=catalog,
     )
     _emit_json(summary.to_dict(), None)
 

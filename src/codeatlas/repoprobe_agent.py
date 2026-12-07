@@ -6,6 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from codeatlas.answering import AnswerResult
+from codeatlas.progress import index_progress_reporter
 from codeatlas.runtime import build_runtime
 from codeatlas.settings import Settings
 
@@ -65,7 +66,10 @@ def run_repoprobe_agent(
     notify = progress or (lambda message: None)
     if update_index:
         notify(f"updating index for {repository}")
-        stats = runtime.indexer.index(repository)
+        stats = runtime.indexer.index(
+            repository,
+            progress=index_progress_reporter(notify),
+        )
         notify(
             "index ready: "
             f"{stats.discovered_files} files, {stats.indexed_chunks} changed chunks"

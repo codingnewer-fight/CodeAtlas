@@ -105,6 +105,7 @@ class ChecklistScoreSummary:
     questions: int
     scored_questions: int
     failed_questions: int
+    resumed_questions: int
     score_total: float
     max_score_total: float
     normalized_score: float
@@ -134,6 +135,42 @@ def _write_jsonl(scores: list[ChecklistQuestionScore], output: Path) -> None:
         encoding="utf-8",
     )
     temporary.replace(output)
+
+
+def _load_score_jsonl(output: Path) -> list[ChecklistQuestionScore]:
+    if not output.is_file():
+        return []
+    scores: list[ChecklistQuestionScore] = []
+    for line_number, line in enumerate(
+        output.read_text(encoding="utf-8").splitlines(), start=1
+    ):
+        if not line.strip():
+            continue
+        try:
+            payload = json.loads(line)
+            attempts = tuple(
+                ChecklistScoreAttempt(**attempt) for attempt in payload["attempts"]
+            )
+            scores.append(
+                ChecklistQuestionScore(
+                    question_id=str(payload["question_id"]),
+                    taxonomy=str(payload["taxonomy"]),
+                    difficulty=str(payload["difficulty"]),
+                    answer=str(payload["answer"]),
+                    citation_grounded=bool(payload["citation_grounded"]),
+                    successful_attempts=int(payload["successful_attempts"]),
+                    score_mean=float(payload["score_mean"]),
+                    max_score_mean=float(payload["max_score_mean"]),
+                    normalized_score=float(payload["normalized_score"]),
+                    hallucination=bool(payload["hallucination"]),
+                    attempts=attempts,
+                )
+            )
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
+            raise ValueError(
+                f"Invalid checklist score checkpoint at {output}:{line_number}: {error}"
+            ) from error
+    return scores
 
 
 def _load_jsonl(path: Path) -> list[dict[str, object]]:
@@ -257,6 +294,8 @@ def _score_once(
     model: str,
     completions_url: str,
     api_key: str,
+    timeout_seconds: float,
+    max_tokens: int,
 ) -> ChecklistScoreAttempt:
     try:
         response = httpx.post(
@@ -265,6 +304,7 @@ def _score_once(
             json={
                 "model": model,
                 "temperature": 0,
+                "max_tokens": max_tokens,
                 "messages": [
                     {
                         "role": "system",
@@ -277,7 +317,7 @@ def _score_once(
                     {"role": "user", "content": prompt},
                 ],
             },
-            timeout=180,
+            timeout=timeout_seconds,
         )
         response.raise_for_status()
         payload = response.json()
@@ -337,6 +377,7 @@ def run_repoprobe_checklist_scoring(
     answers_path: Path | None = None,
     scoring_model: str | None = None,
     iterations: int = 1,
+    resume_scores: bool = True,
     progress: Callable[[str], None] | None = None,
 ) -> ChecklistScoreSummary:
     workspace = workspace.resolve()
@@ -370,6 +411,8 @@ def run_repoprobe_checklist_scoring(
     if not completions_url and base_url:
         completions_url = f"{base_url.rstrip('/')}/chat/completions"
     api_key = os.getenv("CODEATLAS_SCORING_API_KEY", settings.chat_api_key).strip()
+    timeout_seconds = float(os.getenv("CODEATLAS_SCORING_TIMEOUT_SECONDS", "180"))
+    max_tokens = int(os.getenv("CODEATLAS_SCORING_MAX_TOKENS", "1024"))
     if not model or not completions_url or not api_key:
         raise ValueError(
             "Configure CODEATLAS_SCORING_MODEL, CODEATLAS_SCORING_BASE_URL and "
@@ -377,14 +420,34 @@ def run_repoprobe_checklist_scoring(
         )
     if iterations < 1:
         raise ValueError("Checklist scoring iterations must be at least 1")
+    if timeout_seconds <= 0:
+        raise ValueError("Checklist scoring timeout must be positive")
+    if max_tokens < 1:
+        raise ValueError("Checklist scoring max tokens must be at least 1")
 
     directory_structure = _directory_structure(repository_path)
+    scores_path = result_dir / "repoprobe-checklist-scores.jsonl"
+    summary_path = result_dir / "repoprobe-checklist-summary.json"
+    existing = _load_score_jsonl(scores_path) if resume_scores else []
+    resumable = {
+        score.question_id: score
+        for score in existing
+        if score.successful_attempts == iterations
+    }
+    resumed_questions = 0
     scores: list[ChecklistQuestionScore] = []
     for position, trace in enumerate(traces, start=1):
         question_id = str(trace.get("question_id") or "")
         question = questions.get(question_id)
         if question is None:
             raise ValueError(f"Answer trace references an unknown question: {question_id}")
+        if question_id in resumable:
+            notify(
+                f"Resuming RepoProbe score {position}/{len(traces)}: {question_id}"
+            )
+            scores.append(resumable[question_id])
+            resumed_questions += 1
+            continue
         answer = str(trace.get("answer") or "").strip()
         notify(f"Scoring RepoProbe answer {position}/{len(traces)}: {question_id}")
         if not answer:
@@ -410,13 +473,14 @@ def run_repoprobe_checklist_scoring(
                     model=model,
                     completions_url=completions_url,
                     api_key=api_key,
+                    timeout_seconds=timeout_seconds,
+                    max_tokens=max_tokens,
                 )
                 for iteration in range(1, iterations + 1)
             )
         scores.append(_question_score(question, trace, attempts=attempts))
+        _write_jsonl(scores, scores_path)
 
-    scores_path = result_dir / "repoprobe-checklist-scores.jsonl"
-    summary_path = result_dir / "repoprobe-checklist-summary.json"
     _write_jsonl(scores, scores_path)
     scored = [score for score in scores if score.successful_attempts]
     score_total = sum(score.score_mean for score in scored)
@@ -431,12 +495,15 @@ def run_repoprobe_checklist_scoring(
         configuration={
             "scoring_model": model,
             "iterations": iterations,
+            "timeout_seconds": timeout_seconds,
+            "max_tokens": max_tokens,
             "repoprobe_catalog_commit": catalog_revision(catalog_path),
             "scoring_protocol": "repoprobe-checklist-compatible-v1",
         },
         questions=len(scores),
         scored_questions=len(scored),
         failed_questions=len(scores) - len(scored),
+        resumed_questions=resumed_questions,
         score_total=score_total,
         max_score_total=max_total,
         normalized_score=score_total / max_total if max_total else 0.0,

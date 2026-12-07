@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from codeatlas.answering import AnswerResult, RepositoryAnswerer
+from codeatlas.answering import AnswerResult, ChatProviderError, RepositoryAnswerer
 from codeatlas.models import CodeChunk, SearchHit
 from codeatlas.repoprobe import RepoProbeCatalog, prepare_pinned_repository
 from codeatlas.repoprobe_benchmark import run_repoprobe_benchmark
@@ -211,6 +211,83 @@ def test_runs_repoprobe_retrieval_benchmark(
     assert answer_summary.answered_questions == 1
     assert answer_summary.answers_with_citations == 1
     assert answer_summary.answers_with_invalid_citations == 0
+    assert answer_summary.answer_failures == 0
+    assert answer_summary.resumed_questions == 0
+
+    def unexpected_answer(*args, **kwargs):
+        raise AssertionError("completed answers should be resumed from the checkpoint")
+
+    monkeypatch.setattr(RepositoryAnswerer, "answer_from_hits", unexpected_answer)
+    resumed_summary = run_repoprobe_question_traces(
+        "adk-python",
+        workspace,
+        catalog_root=catalog_root,
+        top_k=2,
+        max_questions=1,
+        generate_answers=True,
+    )
+    assert resumed_summary.resumed_questions == 1
+    assert resumed_summary.answer_failures == 0
+
+
+def test_checkpoints_failures_and_retries_them_on_resume(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source, snapshot = create_source_repository(tmp_path)
+    catalog_root = create_catalog(tmp_path, source, snapshot)
+    workspace = tmp_path / "benchmarks"
+    seed_checkout(source, workspace)
+    monkeypatch.setenv("CODEATLAS_CHAT_MODEL", "test-model")
+    monkeypatch.setenv("CODEATLAS_CHAT_API_KEY", "test-key")
+    attempts = 0
+
+    def failing_answer(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        raise ChatProviderError("local model timed out")
+
+    monkeypatch.setattr(RepositoryAnswerer, "answer_from_hits", failing_answer)
+    failed = run_repoprobe_question_traces(
+        "adk-python",
+        workspace,
+        catalog_root=catalog_root,
+        max_questions=1,
+        generate_answers=True,
+        answer_attempts=2,
+    )
+
+    assert attempts == 2
+    assert failed.answered_questions == 0
+    assert failed.answer_failures == 1
+    checkpoint = json.loads(Path(failed.paths["traces"]).read_text(encoding="utf-8"))
+    assert checkpoint["answer"] is None
+    assert checkpoint["answer_attempts"] == 2
+    assert "timed out" in checkpoint["answer_error"]
+
+    def successful_answer(
+        self: RepositoryAnswerer,
+        question: str,
+        hits: list[SearchHit],
+    ) -> AnswerResult:
+        del self, question
+        return AnswerResult(
+            answer=f"The session is refreshed here [[{hits[0].chunk.citation}]].",
+            hits=tuple(hits),
+        )
+
+    monkeypatch.setattr(RepositoryAnswerer, "answer_from_hits", successful_answer)
+    recovered = run_repoprobe_question_traces(
+        "adk-python",
+        workspace,
+        catalog_root=catalog_root,
+        max_questions=1,
+        generate_answers=True,
+        answer_attempts=2,
+    )
+    assert recovered.answered_questions == 1
+    assert recovered.answer_failures == 0
+    assert recovered.resumed_questions == 0
 
 
 def test_audits_answer_citations_against_retrieved_evidence() -> None:

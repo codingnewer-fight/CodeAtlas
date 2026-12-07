@@ -204,6 +204,8 @@ def test_scores_repoprobe_answers_with_strict_checklist_json(
 
     assert len(requests) == 2
     assert all(request["url"] == "http://judge.test/v1/chat/completions" for request in requests)
+    assert all(request["json"]["max_tokens"] == 1024 for request in requests)
+    assert all(request["timeout"] == 180.0 for request in requests)
     assert summary.questions == 1
     assert summary.scored_questions == 1
     assert summary.failed_questions == 0
@@ -214,6 +216,19 @@ def test_scores_repoprobe_answers_with_strict_checklist_json(
     score_row = json.loads(Path(summary.paths["scores"]).read_text(encoding="utf-8"))
     assert score_row["successful_attempts"] == 2
     assert score_row["score_mean"] == 8.0
+
+    def unexpected_post(*args, **kwargs):
+        raise AssertionError("completed scores should be resumed from the checkpoint")
+
+    monkeypatch.setattr(httpx, "post", unexpected_post)
+    resumed = run_repoprobe_checklist_scoring(
+        "adk-python",
+        workspace,
+        catalog_root=catalog,
+        iterations=2,
+    )
+    assert resumed.resumed_questions == 1
+    assert resumed.failed_questions == 0
 
 
 def test_repoprobe_agent_config_keeps_stdout_unfiltered() -> None:
