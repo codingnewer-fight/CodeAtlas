@@ -173,6 +173,7 @@ def test_runs_repoprobe_retrieval_benchmark(
     trace = json.loads(traces_path.read_text(encoding="utf-8"))
     assert trace["question_id"] == "adk-python-1"
     assert len(trace["evidence"]) == trace_summary.evidence_hits
+    assert trace["context_citations"]
 
     monkeypatch.delenv("CODEATLAS_CHAT_MODEL", raising=False)
     monkeypatch.delenv("CODEATLAS_CHAT_API_KEY", raising=False)
@@ -214,6 +215,20 @@ def test_runs_repoprobe_retrieval_benchmark(
     assert answer_summary.answer_failures == 0
     assert answer_summary.resumed_questions == 0
 
+    variant_summary = run_repoprobe_question_traces(
+        "adk-python",
+        workspace,
+        catalog_root=catalog_root,
+        top_k=2,
+        max_questions=1,
+        generate_answers=True,
+        retrieval_variant="hybrid_diverse",
+    )
+    assert variant_summary.answered_questions == 1
+    assert variant_summary.resumed_questions == 0
+    assert variant_summary.paths["traces"] != answer_summary.paths["traces"]
+    assert variant_summary.configuration["retrieval_variant"] == "hybrid_diverse"
+
     def unexpected_answer(*args, **kwargs):
         raise AssertionError("completed answers should be resumed from the checkpoint")
 
@@ -228,6 +243,32 @@ def test_runs_repoprobe_retrieval_benchmark(
     )
     assert resumed_summary.resumed_questions == 1
     assert resumed_summary.answer_failures == 0
+
+    checkpoint_path = Path(answer_summary.paths["traces"])
+    old_checkpoint = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+    old_checkpoint.pop("context_citations")
+    checkpoint_path.write_text(json.dumps(old_checkpoint) + "\n", encoding="utf-8")
+    monkeypatch.setattr(RepositoryAnswerer, "answer_from_hits", fake_answer)
+    refreshed = run_repoprobe_question_traces(
+        "adk-python",
+        workspace,
+        catalog_root=catalog_root,
+        top_k=2,
+        max_questions=1,
+        generate_answers=True,
+    )
+    assert refreshed.resumed_questions == 0
+
+    monkeypatch.setenv("CODEATLAS_CHAT_TEMPERATURE", "0")
+    with pytest.raises(ValueError, match="--restart"):
+        run_repoprobe_question_traces(
+            "adk-python",
+            workspace,
+            catalog_root=catalog_root,
+            top_k=2,
+            max_questions=1,
+            generate_answers=True,
+        )
 
 
 def test_checkpoints_failures_and_retries_them_on_resume(

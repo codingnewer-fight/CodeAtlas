@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from codeatlas.answering import ChatProviderError
+from codeatlas.answering import ChatProviderError, RepositoryAnswerer
 from codeatlas.grounding import CitationAudit, audit_citations
 from codeatlas.models import SearchHit
 from codeatlas.progress import index_progress_reporter
@@ -20,6 +20,7 @@ from codeatlas.repoprobe import (
     prepare_pinned_repository,
     prepare_repoprobe_catalog,
 )
+from codeatlas.retrieval import build_ablation_retrievers
 from codeatlas.runtime import build_runtime
 from codeatlas.settings import Settings
 
@@ -49,6 +50,7 @@ class QuestionTrace:
     retrieval_latency_ms: float
     distinct_files: int
     evidence: tuple[EvidenceTrace, ...]
+    context_citations: tuple[str, ...] | None = None
     answer: str | None = None
     answer_latency_ms: float | None = None
     citation_audit: CitationAudit | None = None
@@ -166,6 +168,11 @@ def _load_jsonl(output: Path) -> list[QuestionTrace]:
                     retrieval_latency_ms=float(payload["retrieval_latency_ms"]),
                     distinct_files=int(payload["distinct_files"]),
                     evidence=evidence,
+                    context_citations=(
+                        tuple(payload["context_citations"])
+                        if isinstance(payload.get("context_citations"), list)
+                        else None
+                    ),
                     answer=(str(payload["answer"]) if payload.get("answer") else None),
                     answer_latency_ms=(
                         float(payload["answer_latency_ms"])
@@ -199,6 +206,7 @@ def _question_trace(
     answer_attempts: int = 0,
     answer_error: str | None = None,
 ) -> QuestionTrace:
+    context_hits = RepositoryAnswerer.context_hits(hits)
     return QuestionTrace(
         question_id=question.question_id,
         discussion_id=question.discussion_id,
@@ -210,9 +218,12 @@ def _question_trace(
         retrieval_latency_ms=retrieval_latency_ms,
         distinct_files=len({hit.chunk.relative_path for hit in hits}),
         evidence=_evidence(hits, preview_characters=preview_characters),
+        context_citations=tuple(hit.chunk.citation for hit in context_hits),
         answer=answer,
         answer_latency_ms=answer_latency_ms,
-        citation_audit=audit_citations(answer, hits) if answer is not None else None,
+        citation_audit=(
+            audit_citations(answer, context_hits) if answer is not None else None
+        ),
         answer_attempts=answer_attempts,
         answer_error=answer_error,
     )
@@ -230,6 +241,7 @@ def run_repoprobe_question_traces(
     generate_answers: bool = False,
     resume_answers: bool = True,
     answer_attempts: int = 2,
+    retrieval_variant: str | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> QuestionTraceSummary:
     workspace = workspace.resolve()
@@ -254,6 +266,20 @@ def run_repoprobe_question_traces(
     state_dir = workspace / "state" / repository.storage_name / snapshot_name
     result_dir = workspace / "results" / repository.storage_name / snapshot_name
     runtime = build_runtime(replace(Settings.from_env(), state_dir=state_dir))
+    retriever = runtime.retriever
+    if retrieval_variant is not None:
+        variants = build_ablation_retrievers(
+            runtime.storage,
+            runtime.embedder,
+            vector_index=runtime.vector_index,
+            max_chunks_per_file=runtime.settings.retrieval_max_chunks_per_file,
+        )
+        if retrieval_variant not in variants:
+            raise ValueError(
+                f"Unknown retrieval variant {retrieval_variant!r}; "
+                f"choose from {', '.join(variants)}"
+            )
+        retriever = variants[retrieval_variant]
     if generate_answers and (
         not runtime.settings.chat_model or not runtime.settings.chat_api_key
     ):
@@ -268,18 +294,42 @@ def run_repoprobe_question_traces(
     )
 
     mode = "answers" if generate_answers else "traces"
-    traces_path = result_dir / f"repoprobe-question-{mode}.jsonl"
-    summary_path = result_dir / f"repoprobe-question-{mode}-summary.json"
+    variant_suffix = f"-{retrieval_variant}" if retrieval_variant else ""
+    traces_path = result_dir / f"repoprobe-question-{mode}{variant_suffix}.jsonl"
+    summary_path = result_dir / f"repoprobe-question-{mode}{variant_suffix}-summary.json"
+    if generate_answers and resume_answers and summary_path.is_file():
+        previous = json.loads(summary_path.read_text(encoding="utf-8"))
+        previous_config = previous.get("configuration", {})
+        required_config = {
+            "embedding_identity": runtime.embedder.identity,
+            "vector_backend": runtime.settings.vector_backend,
+            "chat_model": runtime.settings.chat_model,
+            "chat_timeout_seconds": runtime.settings.chat_timeout_seconds,
+            "chat_max_tokens": runtime.settings.chat_max_tokens,
+            "chat_temperature": runtime.settings.chat_temperature,
+            "answer_attempts": answer_attempts,
+            "top_k": top_k,
+            "retrieval_variant": retrieval_variant or "default",
+        }
+        if any(previous_config.get(key) != value for key, value in required_config.items()):
+            raise ValueError(
+                "Existing answer checkpoint uses different settings; run with --restart"
+            )
     existing = _load_jsonl(traces_path) if generate_answers and resume_answers else []
     resumable = {
         trace.question_id: trace
         for trace in existing
-        if trace.answer is not None and trace.answer_error is None
+        if trace.answer is not None
+        and trace.answer_error is None
+        and trace.context_citations is not None
     }
     resumed_questions = 0
     traces: list[QuestionTrace] = []
     for index, question in enumerate(questions, start=1):
-        if question.question_id in resumable:
+        if (
+            question.question_id in resumable
+            and resumable[question.question_id].question == question.question
+        ):
             notify(
                 f"Resuming RepoProbe answer {index}/{len(questions)}: "
                 f"{question.question_id}"
@@ -289,7 +339,7 @@ def run_repoprobe_question_traces(
             continue
         notify(f"Tracing RepoProbe question {index}/{len(questions)}: {question.question_id}")
         started = time.perf_counter()
-        hits = runtime.retriever.search(repository_path, question.question, top_k=top_k)
+        hits = retriever.search(repository_path, question.question, top_k=top_k)
         retrieval_latency_ms = (time.perf_counter() - started) * 1000
         answer: str | None = None
         answer_latency_ms: float | None = None
@@ -347,10 +397,14 @@ def run_repoprobe_question_traces(
             "chat_max_tokens": (
                 runtime.settings.chat_max_tokens if generate_answers else 0
             ),
+            "chat_temperature": (
+                runtime.settings.chat_temperature if generate_answers else 0
+            ),
             "answer_attempts": answer_attempts if generate_answers else 0,
             "repoprobe_catalog_commit": catalog_revision(catalog_path),
             "top_k": top_k,
             "mode": mode,
+            "retrieval_variant": retrieval_variant or "default",
         },
         questions=len(traces),
         retrieval_latency_mean_ms=statistics.fmean(latencies),

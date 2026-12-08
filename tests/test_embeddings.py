@@ -110,3 +110,8 @@ def test_retrieval_file_cap_is_configurable(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setenv("CODEATLAS_RETRIEVAL_GRAPH_ENABLED", "false")
     assert Settings.from_env().retrieval_max_chunks_per_file == 3
     assert Settings.from_env().retrieval_graph_enabled is False
+
+
+def test_chat_temperature_is_configurable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CODEATLAS_CHAT_TEMPERATURE", "0")
+    assert Settings.from_env().chat_temperature == 0.0

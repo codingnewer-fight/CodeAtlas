@@ -96,15 +96,16 @@ class RepositoryAnswerer:
     ) -> AnswerResult:
         if not hits:
             return self._guard_answer("", hits, forced_reason="no_evidence")
+        context_hits = self.context_hits(hits)
         self._validate_provider()
-        messages = self._messages(question, hits, self._history(history))
+        messages = self._messages(question, context_hits, self._history(history))
         try:
             response = httpx.post(
                 self.settings.resolved_chat_completions_url,
                 headers={"Authorization": f"Bearer {self.settings.chat_api_key}"},
                 json={
                     "model": self.settings.chat_model,
-                    "temperature": 0.1,
+                    "temperature": self.settings.chat_temperature,
                     "max_tokens": self.settings.chat_max_tokens,
                     "messages": messages,
                 },
@@ -116,7 +117,7 @@ class RepositoryAnswerer:
             raise ChatProviderError(f"Chat provider request failed: {error}") from error
         except (KeyError, TypeError, ValueError) as error:
             raise ChatProviderError("Chat provider returned an invalid response") from error
-        return self._guard_answer(str(answer), hits)
+        return self._guard_answer(str(answer), context_hits)
 
     def stream_from_hits(
         self,
@@ -125,7 +126,8 @@ class RepositoryAnswerer:
         *,
         history: Sequence[ConversationTurn] = (),
     ) -> Iterator[AnswerStreamEvent]:
-        evidence = [hit.chunk.citation for hit in hits]
+        context_hits = self.context_hits(hits)
+        evidence = [hit.chunk.citation for hit in context_hits]
         yield AnswerStreamEvent("evidence", {"citations": evidence})
         if not hits:
             result = self._guard_answer("", hits, forced_reason="no_evidence")
@@ -133,7 +135,7 @@ class RepositoryAnswerer:
             return
 
         self._validate_provider()
-        messages = self._messages(question, hits, self._history(history))
+        messages = self._messages(question, context_hits, self._history(history))
         parts: list[str] = []
         try:
             with httpx.stream(
@@ -142,7 +144,7 @@ class RepositoryAnswerer:
                 headers={"Authorization": f"Bearer {self.settings.chat_api_key}"},
                 json={
                     "model": self.settings.chat_model,
-                    "temperature": 0.1,
+                    "temperature": self.settings.chat_temperature,
                     "max_tokens": self.settings.chat_max_tokens,
                     "messages": messages,
                     "stream": True,
@@ -170,7 +172,7 @@ class RepositoryAnswerer:
         except (json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
             raise ChatProviderError("Chat provider returned an invalid stream") from error
 
-        result = self._guard_answer("".join(parts), hits)
+        result = self._guard_answer("".join(parts), context_hits)
         yield AnswerStreamEvent("done", self._result_data(result))
 
     def _validate_provider(self) -> None:
@@ -181,6 +183,8 @@ class RepositoryAnswerer:
                 "Configure CODEATLAS_CHAT_MODEL and CODEATLAS_CHAT_API_KEY before using ask, "
                 "or set CODEATLAS_CHAT_PROVIDER=ollama"
             )
+        if not 0 <= self.settings.chat_temperature <= 2:
+            raise ValueError("CODEATLAS_CHAT_TEMPERATURE must be between 0 and 2")
 
     def _guard_answer(
         self,
@@ -275,14 +279,22 @@ class RepositoryAnswerer:
         }
 
     @staticmethod
-    def _context(hits: Sequence[SearchHit], max_chars: int = 40_000) -> str:
-        sections: list[str] = []
+    def context_hits(
+        hits: Sequence[SearchHit], *, max_chars: int = 40_000
+    ) -> list[SearchHit]:
+        selected: list[SearchHit] = []
         used = 0
         for hit in hits:
             marker = f"[[{hit.chunk.citation}]]"
             section = f"{marker}\n{hit.chunk.content}\n"
-            if sections and used + len(section) > max_chars:
+            if selected and used + len(section) > max_chars:
                 break
-            sections.append(section)
+            selected.append(hit)
             used += len(section)
-        return "\n".join(sections)
+        return selected
+
+    @staticmethod
+    def _context(hits: Sequence[SearchHit]) -> str:
+        return "\n".join(
+            f"[[{hit.chunk.citation}]]\n{hit.chunk.content}\n" for hit in hits
+        )

@@ -95,6 +95,7 @@ def test_multiturn_answer_uses_history_for_retrieval_and_generation(
     assert "What does it call?" in retriever.query
     messages = request["json"]["messages"]
     assert request["json"]["max_tokens"] == 2048
+    assert request["json"]["temperature"] == 0.1
     assert request["timeout"] == 180.0
     assert [message["role"] for message in messages] == [
         "system",
@@ -171,6 +172,36 @@ def test_no_evidence_refuses_without_calling_chat_provider(
     assert result.answer == NO_EVIDENCE_ANSWER
     assert result.grounded is False
     assert result.refusal_reason == "no_evidence"
+
+
+def test_citation_to_retrieved_but_truncated_chunk_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = _hit()
+    large = replace(first, chunk=replace(first.chunk, content="x" * 40_000))
+    second = replace(
+        first,
+        chunk=replace(
+            first.chunk,
+            id="chunk-2",
+            relative_path="src/other.py",
+            start_line=30,
+            end_line=40,
+            content="def other(): pass",
+        ),
+    )
+    answerer = RepositoryAnswerer(_Retriever([large, second]), _settings(tmp_path))
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda *args, **kwargs: _chat_response("It uses other [[src/other.py:30-40]]."),
+    )
+
+    result = answerer.answer_from_hits("What does it use?", [large, second])
+
+    assert [hit.chunk.citation for hit in result.hits] == ["src/auth.py:10-20"]
+    assert result.grounded is False
+    assert result.refusal_reason == "invalid_citations"
 
 
 class _StreamResponse:

@@ -7,6 +7,7 @@ from typing import Annotated
 
 import typer
 
+from codeatlas.answer_comparison import compare_answer_runs
 from codeatlas.evaluation import benchmark_ablation, benchmark_paired, compare_retrievers, evaluate
 from codeatlas.git_history import generate_git_history_cases, write_git_history_dataset
 from codeatlas.progress import index_progress_reporter
@@ -415,6 +416,7 @@ def trace_repoprobe_command(
     answer: Annotated[bool, typer.Option("--answer/--retrieve-only")] = False,
     resume_answers: Annotated[bool, typer.Option("--resume/--restart")] = True,
     answer_attempts: Annotated[int, typer.Option(min=1, max=5)] = 2,
+    retrieval_variant: Annotated[str | None, typer.Option("--variant")] = None,
 ) -> None:
     """Trace RepoProbe question retrieval and optionally generate grounded answers."""
     summary = run_repoprobe_question_traces(
@@ -428,6 +430,7 @@ def trace_repoprobe_command(
         generate_answers=answer,
         resume_answers=resume_answers,
         answer_attempts=answer_attempts,
+        retrieval_variant=retrieval_variant,
         progress=lambda message: typer.echo(f"[CodeAtlas] {message}"),
     )
     _emit_json(summary.to_dict(), None)
@@ -483,6 +486,7 @@ def score_repoprobe_command(
     scoring_model: Annotated[str | None, typer.Option("--scoring-model")] = None,
     iterations: Annotated[int, typer.Option(min=1, max=10)] = 1,
     resume_scores: Annotated[bool, typer.Option("--resume/--restart")] = True,
+    output_tag: Annotated[str | None, typer.Option("--output-tag")] = None,
 ) -> None:
     """Score generated RepoProbe answers against the official checklists."""
     summary = run_repoprobe_checklist_scoring(
@@ -494,9 +498,30 @@ def score_repoprobe_command(
         scoring_model=scoring_model,
         iterations=iterations,
         resume_scores=resume_scores,
+        output_tag=output_tag,
         progress=lambda message: typer.echo(f"[CodeAtlas] {message}"),
     )
     _emit_json(summary.to_dict(), None)
+
+
+@app.command("compare-repoprobe-answers")
+def compare_repoprobe_answers_command(
+    baseline_answers: Annotated[Path, typer.Option("--baseline-answers", exists=True)],
+    candidate_answers: Annotated[Path, typer.Option("--candidate-answers", exists=True)],
+    baseline_scores: Annotated[Path, typer.Option("--baseline-scores", exists=True)],
+    candidate_scores: Annotated[Path, typer.Option("--candidate-scores", exists=True)],
+    output: Annotated[Path, typer.Option("--output")],
+) -> None:
+    """Compare retrieval evidence, citation grounding and checklist scores per question."""
+    _emit_json(
+        compare_answer_runs(
+            baseline_answers,
+            candidate_answers,
+            baseline_scores,
+            candidate_scores,
+        ),
+        output,
+    )
 
 
 @app.command("analyze-repoprobe")

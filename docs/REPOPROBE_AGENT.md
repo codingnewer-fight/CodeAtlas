@@ -88,6 +88,38 @@ Each judge response must be strict JSON with integer component scores. CodeAtlas
 
 Answer and scoring runs atomically rewrite their JSONL checkpoint after every question. `--resume` skips completed rows and retries failed rows; use `--restart` when changing the model, Top-K or prompt configuration. Long local generations can be bounded with `CODEATLAS_CHAT_MAX_TOKENS`, `CODEATLAS_CHAT_TIMEOUT_SECONDS`, `CODEATLAS_SCORING_MAX_TOKENS` and `CODEATLAS_SCORING_TIMEOUT_SECONDS`.
 
+### Compare two retrieval strategies through answers
+
+Use the same pinned repository, question set, Top-K, answer model and prompt settings for both variants. `--variant` creates independent answer checkpoints. `--output-tag` creates independent judge checkpoints, and `--answers` selects the matching answer file:
+
+For controlled comparisons set `CODEATLAS_CHAT_TEMPERATURE=0` for both answer runs. A changed answer model, temperature, Top-K or retrieval variant requires `--restart`; the answer runner rejects incompatible completed checkpoints.
+
+```powershell
+$workspace = "D:\benchmarks\CodeAtlas"
+$results = "$workspace\results\google__adk-python\<snapshot>"
+
+codeatlas trace-repoprobe adk-python --workspace $workspace --answer `
+  --variant hybrid_diverse --top-k 10 --restart
+codeatlas trace-repoprobe adk-python --workspace $workspace --answer `
+  --variant hybrid_graph_diverse --top-k 10 --restart
+
+codeatlas score-repoprobe adk-python --workspace $workspace `
+  --answers "$results\repoprobe-question-answers-hybrid_diverse.jsonl" `
+  --output-tag hybrid_diverse --restart
+codeatlas score-repoprobe adk-python --workspace $workspace `
+  --answers "$results\repoprobe-question-answers-hybrid_graph_diverse.jsonl" `
+  --output-tag hybrid_graph_diverse --restart
+
+codeatlas compare-repoprobe-answers `
+  --baseline-answers "$results\repoprobe-question-answers-hybrid_diverse.jsonl" `
+  --candidate-answers "$results\repoprobe-question-answers-hybrid_graph_diverse.jsonl" `
+  --baseline-scores "$results\repoprobe-checklist-scores-hybrid_diverse.jsonl" `
+  --candidate-scores "$results\repoprobe-checklist-scores-hybrid_graph_diverse.jsonl" `
+  --output "$results\answer-comparison.json"
+```
+
+The comparison checks matching question IDs, question text and scored answer text before computing a score delta. It reports which evidence was retrieved, which citations reached the LLM context, whether the answer passed citation checks, and whether Checklist scores improved or regressed. It preserves the raw judge score and also reports a `grounded_score`, which is zero for answers blocked by citation validation. If either judge call fails, that question is marked `unscored` rather than zero. The output is diagnostic: answer generation can vary even when both strategies retrieve identical evidence. Use a judge distinct from the answer model for substantive claims.
+
 Generate an aggregate failure taxonomy and Markdown report after scoring:
 
 ```powershell

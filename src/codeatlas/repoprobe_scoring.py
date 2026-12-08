@@ -378,6 +378,7 @@ def run_repoprobe_checklist_scoring(
     scoring_model: str | None = None,
     iterations: int = 1,
     resume_scores: bool = True,
+    output_tag: str | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> ChecklistScoreSummary:
     workspace = workspace.resolve()
@@ -424,15 +425,22 @@ def run_repoprobe_checklist_scoring(
         raise ValueError("Checklist scoring timeout must be positive")
     if max_tokens < 1:
         raise ValueError("Checklist scoring max tokens must be at least 1")
+    if output_tag is not None and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", output_tag):
+        raise ValueError("Output tag must use lowercase letters, digits, hyphens or underscores")
 
     directory_structure = _directory_structure(repository_path)
-    scores_path = result_dir / "repoprobe-checklist-scores.jsonl"
-    summary_path = result_dir / "repoprobe-checklist-summary.json"
+    tag_suffix = f"-{output_tag}" if output_tag else ""
+    scores_path = result_dir / f"repoprobe-checklist-scores{tag_suffix}.jsonl"
+    summary_path = result_dir / f"repoprobe-checklist-summary{tag_suffix}.json"
     existing = _load_score_jsonl(scores_path) if resume_scores else []
+    current_traces = {str(trace.get("question_id") or ""): trace for trace in traces}
     resumable = {
         score.question_id: score
         for score in existing
         if score.successful_attempts == iterations
+        and score.question_id in current_traces
+        and score.answer == str(current_traces[score.question_id].get("answer") or "")
+        and score.citation_grounded == _citation_grounded(current_traces[score.question_id])
     }
     resumed_questions = 0
     scores: list[ChecklistQuestionScore] = []
@@ -499,6 +507,7 @@ def run_repoprobe_checklist_scoring(
             "max_tokens": max_tokens,
             "repoprobe_catalog_commit": catalog_revision(catalog_path),
             "scoring_protocol": "repoprobe-checklist-compatible-v1",
+            "output_tag": output_tag or "default",
         },
         questions=len(scores),
         scored_questions=len(scored),

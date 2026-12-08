@@ -217,6 +217,17 @@ def test_scores_repoprobe_answers_with_strict_checklist_json(
     assert score_row["successful_attempts"] == 2
     assert score_row["score_mean"] == 8.0
 
+    tagged = run_repoprobe_checklist_scoring(
+        "adk-python",
+        workspace,
+        catalog_root=catalog,
+        iterations=2,
+        output_tag="hybrid_diverse",
+    )
+    assert tagged.paths["scores"] != summary.paths["scores"]
+    assert tagged.configuration["output_tag"] == "hybrid_diverse"
+    assert len(requests) == 4
+
     def unexpected_post(*args, **kwargs):
         raise AssertionError("completed scores should be resumed from the checkpoint")
 
@@ -229,6 +240,20 @@ def test_scores_repoprobe_answers_with_strict_checklist_json(
     )
     assert resumed.resumed_questions == 1
     assert resumed.failed_questions == 0
+
+    trace = json.loads(answers.read_text(encoding="utf-8"))
+    trace["answer"] = "A revised answer [[auth.py:1-2]]."
+    answers.write_text(json.dumps(trace) + "\n", encoding="utf-8")
+    monkeypatch.setattr(httpx, "post", fake_post)
+    rescored = run_repoprobe_checklist_scoring(
+        "adk-python",
+        workspace,
+        catalog_root=catalog,
+        iterations=2,
+        output_tag="hybrid_diverse",
+    )
+    assert rescored.resumed_questions == 0
+    assert len(requests) == 6
 
 
 def test_repoprobe_agent_config_keeps_stdout_unfiltered() -> None:
