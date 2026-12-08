@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from codeatlas.adaptive_retrieval import AdaptiveRetriever
 from codeatlas.ann import PersistentVectorIndex
 from codeatlas.answering import RepositoryAnswerer
 from codeatlas.embeddings import Embedder, build_embedder
@@ -42,13 +43,33 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
         enable_graph=settings.retrieval_graph_enabled,
         max_chunks_per_file=settings.retrieval_max_chunks_per_file,
     )
-    query_rewriter = (
-        LLMQueryRewriter(settings) if settings.query_rewrite_enabled else None
-    )
+    query_rewriter = LLMQueryRewriter(settings) if settings.query_rewrite_enabled else None
     query_retriever: Retriever = retriever
+    if settings.adaptive_retrieval_enabled:
+        lexical = HybridRetriever(
+            storage,
+            embedder,
+            vector_index=vector_index,
+            enable_vector=False,
+            enable_graph=False,
+        )
+        hybrid = HybridRetriever(
+            storage,
+            embedder,
+            vector_index=vector_index,
+            enable_graph=False,
+            max_chunks_per_file=settings.retrieval_max_chunks_per_file,
+        )
+        graph = HybridRetriever(
+            storage,
+            embedder,
+            vector_index=vector_index,
+            max_chunks_per_file=settings.retrieval_max_chunks_per_file,
+        )
+        query_retriever = AdaptiveRetriever(lexical, hybrid, graph)
     if query_rewriter is not None:
         query_retriever = MultiQueryRetriever(
-            retriever,
+            query_retriever,
             query_rewriter,
             rrf_k=settings.query_rewrite_rrf_k,
             candidate_multiplier=settings.query_rewrite_candidate_multiplier,
@@ -64,4 +85,3 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
         query_retriever=query_retriever,
         answerer=RepositoryAnswerer(query_retriever, settings),
     )
-

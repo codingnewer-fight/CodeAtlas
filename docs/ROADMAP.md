@@ -43,6 +43,7 @@
 - [x] Citation checks against excerpts actually included in the LLM context
 - [x] Raw answer and citation-format diagnostics with isolated prompt-run tags
 - [x] Controlled prompt comparison with matched retrieval evidence and citation outcomes
+- [x] Opt-in query routing and per-stage retrieval timing with paired benchmark support
 - [ ] Interactive trace viewer
 
 ## v0.4 - Agent/RAG application

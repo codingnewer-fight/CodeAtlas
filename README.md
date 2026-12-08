@@ -9,6 +9,7 @@ CodeAtlas 的目标不是把代码简单切块后丢进向量库，而是建立�
 - 符号定义、调用边与代码图谱扩展
 - BM25、向量、图谱三路 Reciprocal Rank Fusion（RRF）
 - LLM 查询分解、批量 Multi-Query 检索与第二层 RRF 融合
+- 可选的确定性检索路由、逐阶段延迟追踪与配对评测
 - USearch/HNSW 持久化近似向量索引与增量同步
 - 基于文件内容哈希的增量索引与删除同步
 - 文件路径和行号级引用
@@ -23,7 +24,7 @@ CodeAtlas 的目标不是把代码简单切块后丢进向量库，而是建立�
 - 仓库管理、后台索引、流式聊天和源码预览一体化 Web 工作台
 - CLI、FastAPI 与离线评测共用同一检索内核
 
-当前已完成 `v0.14` 应用与评测闭环：索引、检索、代码图谱、查询分解、问答和评测共用同一存储与运行时；复杂问题可以由本地 Qwen 拆成互补检索查询，再通过批量 BGE-M3 embedding 和第二层 RRF 合并证据。Web 工作台可以管理本地仓库、观察索引进度、进行多轮流式问答，并从回答引用打开带行号的源码证据。CodeAtlas 还可以作为 RepoProbe Agent 运行，将检索、引用校验和 Checklist 答案评分拆成独立指标，并对长时间批量实验进行逐题 checkpoint、失败重试和断点续跑。
+当前已完成 `v0.15` 应用与评测闭环：索引、检索、代码图谱、查询分解、问答和评测共用同一存储与运行时；复杂问题可以由本地 Qwen 拆成互补检索查询，再通过批量 BGE-M3 embedding 和第二层 RRF 合并证据。Web 工作台可以管理本地仓库、观察索引进度、进行多轮流式问答，并从回答引用打开带行号的源码证据。CodeAtlas 还可以作为 RepoProbe Agent 运行，将检索、引用校验和 Checklist 答案评分拆成独立指标，并对长时间批量实验进行逐题 checkpoint、失败重试和断点续跑。
 
 ## 1. 快速开始
 
@@ -253,6 +254,8 @@ codeatlas analyze-repoprobe adk-python `
 
 输出 Hit Rate@K、Recall@K、MRR、nDCG@K、P50/P95 延迟和逐查询失败详情。`benchmark-ann` 对比 HNSW 与精确余弦检索；`benchmark-ablation` 使用相同标注对比 BM25、向量、两路混合和图扩展混合检索，`--diversity` 增加文件覆盖约束版本；`benchmark-paired` 逐题交错运行两个版本并报告退步问题和延迟差；`benchmark-query-rewrite` 只改变查询改写与第二层 RRF，用于判断 Multi-Query 的收益是否覆盖额外 LLM 延迟。
 
+实验性路由默认关闭。设置 `CODEATLAS_ADAPTIVE_RETRIEVAL_ENABLED=true` 后，短且明确的代码定位问题可走纯词法路径，调用关系问题走图扩展，其余问题保留混合检索；纯词法结果为空时回退混合检索。可用 `codeatlas profile-search "Where is Runner.run_async defined?" --repo <仓库路径> --variant adaptive` 查看路径及各阶段耗时。此路由尚未在人工审核的通用问题集上证明整体收益，不应作为默认提速结论。
+
 默认检索每个文件最多取 2 个代码块，避免同一文件占满 Top-K；不足 Top-K 时会回填其余代码块。可通过 `CODEATLAS_RETRIEVAL_MAX_CHUNKS_PER_FILE` 调整。默认保留图扩展；需要更低延迟时设置 `CODEATLAS_RETRIEVAL_GRAPH_ENABLED=false`。ANN 索引在同一进程内复用，索引更新后自动失效；BM25 与查询向量生成并行。
 
 Git 历史标注是可扩展的弱监督数据，不等同于人工审核的 Issue-to-File 测试集。正式实验前应审核测试集，并记录被索引的 Git 快照，详见 [docs/EVALUATION.md](docs/EVALUATION.md)。
@@ -274,6 +277,8 @@ RepoProbe 一键基准的工作区结构、固定 commit 策略和结果解读�
 原始答案诊断与提示词试跑见 [CodeAtlas v0.13 answer diagnostics](docs/benchmarks/ANSWER_DIAGNOSTICS_V013.md)。
 
 同证据提示词对照与风险案例见 [CodeAtlas v0.14 prompt ablation](docs/benchmarks/PROMPT_ABLATION_V014.md)。
+
+检索路由与阶段耗时的试验和失败案例见 [CodeAtlas v0.15 adaptive retrieval](docs/benchmarks/ADAPTIVE_RETRIEVAL_V015.md)。
 
 ## 4. 开发与验证
 

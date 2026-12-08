@@ -7,6 +7,7 @@ from typing import Annotated
 
 import typer
 
+from codeatlas.adaptive_retrieval import AdaptiveRetriever
 from codeatlas.answer_comparison import compare_answer_runs, compare_answer_traces
 from codeatlas.evaluation import benchmark_ablation, benchmark_paired, compare_retrievers, evaluate
 from codeatlas.git_history import generate_git_history_cases, write_git_history_dataset
@@ -69,6 +70,47 @@ def search(
         for rank, hit in enumerate(hits, start=1)
     ]
     typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+
+
+@app.command("profile-search")
+def profile_search(
+    query: Annotated[str, typer.Argument()],
+    repository: Annotated[Path, typer.Option("--repo", exists=True, file_okay=False)],
+    variant: Annotated[str, typer.Option("--variant")] = "hybrid_diverse",
+    top_k: Annotated[int, typer.Option(min=1, max=50)] = 10,
+    output: Annotated[Path | None, typer.Option("--output")] = None,
+) -> None:
+    """Report retrieval stage timings and the selected adaptive route."""
+    runtime = build_runtime()
+    retrievers = build_ablation_retrievers(
+        runtime.storage,
+        runtime.embedder,
+        vector_index=runtime.vector_index,
+        max_chunks_per_file=runtime.settings.retrieval_max_chunks_per_file,
+    )
+    if variant not in retrievers:
+        raise typer.BadParameter(
+            f"Unknown variant {variant!r}; choose from {', '.join(retrievers)}"
+        )
+    retriever = retrievers[variant]
+    if isinstance(retriever, AdaptiveRetriever):
+        route, hits, timings = retriever.search_with_profile(repository, query, top_k=top_k)
+    elif isinstance(retriever, HybridRetriever):
+        route = variant
+        hits, timings = retriever.search_with_profile(repository, query, top_k=top_k)
+    else:
+        raise typer.BadParameter("Profiling multi-query retrieval is not supported")
+    _emit_json(
+        {
+            "variant": variant,
+            "route": route,
+            "query": query,
+            "timings_ms": timings,
+            "note": "Embedding and lexical search overlap; stage times must not be summed.",
+            "citations": [hit.chunk.citation for hit in hits],
+        },
+        output,
+    )
 
 
 @app.command("rewrite-query")
@@ -272,7 +314,14 @@ def benchmark_paired_command(
         repeats=repeats,
         warmup=warmup,
     )
-    _emit_json(result.to_dict(include_cases=details), output)
+    payload = result.to_dict(include_cases=details)
+    for name, retriever in ((baseline, retrievers[baseline]), (candidate, retrievers[candidate])):
+        if isinstance(retriever, AdaptiveRetriever):
+            counts = {"lexical": 0, "hybrid": 0, "graph": 0}
+            for case in result.cases:
+                counts[retriever.route(case.query)] += 1
+            payload.setdefault("route_counts", {})[name] = counts
+    _emit_json(payload, output)
 
 
 @app.command("prepare-review")

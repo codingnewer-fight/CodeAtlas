@@ -42,6 +42,7 @@ class Settings:
     query_rewrite_candidate_multiplier: int = 2
     retrieval_max_chunks_per_file: int = 2
     retrieval_graph_enabled: bool = True
+    adaptive_retrieval_enabled: bool = False
 
     @property
     def database_path(self) -> Path:
@@ -110,5 +111,6 @@ class Settings:
                 os.getenv("CODEATLAS_RETRIEVAL_MAX_CHUNKS_PER_FILE", "2")
             ),
             retrieval_graph_enabled=_env_bool("CODEATLAS_RETRIEVAL_GRAPH_ENABLED", True),
+            adaptive_retrieval_enabled=_env_bool("CODEATLAS_ADAPTIVE_RETRIEVAL_ENABLED"),
         )
 

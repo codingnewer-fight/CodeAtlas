@@ -4,12 +4,17 @@ from collections import defaultdict
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from time import perf_counter
+from typing import TYPE_CHECKING
 
 from codeatlas.ann import PersistentVectorIndex
 from codeatlas.embeddings import Embedder
 from codeatlas.models import CodeChunk, SearchHit
 from codeatlas.query_rewrite import MultiQueryRetriever, QueryRewriter
 from codeatlas.storage import Storage
+
+if TYPE_CHECKING:
+    from codeatlas.adaptive_retrieval import AdaptiveRetriever
 
 
 def _dot(left: tuple[float, ...], right: tuple[float, ...]) -> float:
@@ -53,51 +58,77 @@ class HybridRetriever:
     def search(self, repository: Path, query: str, *, top_k: int = 10) -> list[SearchHit]:
         return self.search_many(repository, (query,), top_k=top_k)[0]
 
+    def search_with_profile(
+        self, repository: Path, query: str, *, top_k: int = 10
+    ) -> tuple[list[SearchHit], dict[str, float]]:
+        timings: dict[str, float] = {}
+        start = perf_counter()
+        hits = self.search_many(repository, (query,), top_k=top_k, _profile=timings)[0]
+        timings["total_ms"] = (perf_counter() - start) * 1000
+        return hits, timings
+
     def search_many(
         self,
         repository: Path,
         queries: Sequence[str],
         *,
         top_k: int = 10,
+        _profile: dict[str, float] | None = None,
     ) -> list[list[SearchHit]]:
         if top_k < 1:
             raise ValueError("Top-K must be positive")
-        nonempty = [
-            (index, query)
-            for index, query in enumerate(queries)
-            if query.strip()
-        ]
+        nonempty = [(index, query) for index, query in enumerate(queries) if query.strip()]
         if not nonempty:
             return [[] for _ in queries]
-        repository_id = self.storage.repository_id(str(repository.resolve()))
+
+        def timed(name: str, operation):
+            start = perf_counter()
+            try:
+                return operation()
+            finally:
+                if _profile is not None:
+                    _profile[name] = (perf_counter() - start) * 1000
+
+        repository_id = timed(
+            "repository_lookup_ms",
+            lambda: self.storage.repository_id(str(repository.resolve())),
+        )
         candidate_limit = max(50, top_k * 5)
         lexical_results: dict[int, list[CodeChunk]] = {}
         if self.enable_vector and nonempty and self.enable_lexical:
             with ThreadPoolExecutor(max_workers=1) as executor:
                 embedding = executor.submit(
-                    self.embedder.embed, [query for _, query in nonempty]
+                    timed,
+                    "embedding_ms",
+                    lambda: self.embedder.embed([query for _, query in nonempty]),
                 )
-                lexical_results = {
-                    index: self.storage.lexical_search(repository_id, query, candidate_limit)
-                    for index, query in nonempty
-                }
+                lexical_results = timed(
+                    "lexical_ms",
+                    lambda: {
+                        index: self.storage.lexical_search(repository_id, query, candidate_limit)
+                        for index, query in nonempty
+                    },
+                )
                 vectors = embedding.result()
         else:
             if self.enable_lexical:
-                lexical_results = {
-                    index: self.storage.lexical_search(repository_id, query, candidate_limit)
-                    for index, query in nonempty
-                }
+                lexical_results = timed(
+                    "lexical_ms",
+                    lambda: {
+                        index: self.storage.lexical_search(repository_id, query, candidate_limit)
+                        for index, query in nonempty
+                    },
+                )
             vectors = (
-                self.embedder.embed([query for _, query in nonempty])
+                timed(
+                    "embedding_ms",
+                    lambda: self.embedder.embed([query for _, query in nonempty]),
+                )
                 if self.enable_vector and nonempty
                 else []
             )
         query_vectors = (
-            {
-                index: vector
-                for (index, _), vector in zip(nonempty, vectors, strict=True)
-            }
+            {index: vector for (index, _), vector in zip(nonempty, vectors, strict=True)}
             if self.enable_vector
             else {}
         )
@@ -108,6 +139,7 @@ class HybridRetriever:
                     lexical_results.get(index, []),
                     query_vectors.get(index),
                     top_k,
+                    _profile,
                 )
                 if query.strip()
                 else []
@@ -121,13 +153,17 @@ class HybridRetriever:
         lexical: list[CodeChunk],
         query_vector: tuple[float, ...] | None,
         top_k: int,
+        profile: dict[str, float] | None = None,
     ) -> list[SearchHit]:
         candidate_limit = max(50, top_k * 5)
         vector = []
         if self.enable_vector:
             if query_vector is None:
                 raise ValueError("Missing embedding for a non-empty query")
+            started = perf_counter()
             vector = self._vector_search(repository_id, query_vector, candidate_limit)
+            if profile is not None:
+                profile["vector_search_ms"] = (perf_counter() - started) * 1000
 
         scores: dict[str, float] = defaultdict(float)
         chunks: dict[str, CodeChunk] = {}
@@ -145,6 +181,7 @@ class HybridRetriever:
             scores[chunk.id] += self.vector_weight / (self.rrf_k + rank)
 
         graph = []
+        graph_started = perf_counter()
         if self.enable_graph:
             seed_ids = [chunk.id for chunk in lexical[:10]]
             seed_ids.extend(chunk.id for chunk in vector[:10])
@@ -153,6 +190,9 @@ class HybridRetriever:
                 list(dict.fromkeys(seed_ids)),
                 limit=candidate_limit,
             )
+        if profile is not None and self.enable_graph:
+            profile["graph_ms"] = (perf_counter() - graph_started) * 1000
+        fusion_started = perf_counter()
         for rank, chunk in enumerate(graph, start=1):
             chunks[chunk.id] = chunk
             graph_ranks[chunk.id] = rank
@@ -177,6 +217,8 @@ class HybridRetriever:
             ranked = selected
         else:
             ranked = ranked[:top_k]
+        if profile is not None:
+            profile["fusion_ms"] = (perf_counter() - fusion_started) * 1000
         return [
             SearchHit(
                 chunk=chunks[chunk_id],
@@ -214,7 +256,7 @@ def build_ablation_retrievers(
     query_rrf_k: int = 60,
     query_candidate_multiplier: int = 2,
     max_chunks_per_file: int | None = None,
-) -> dict[str, HybridRetriever | MultiQueryRetriever]:
+) -> dict[str, HybridRetriever | MultiQueryRetriever | AdaptiveRetriever]:
     shared = {
         "storage": storage,
         "embedder": embedder,
@@ -243,6 +285,13 @@ def build_ablation_retrievers(
         retrievers["hybrid_graph_diverse"] = HybridRetriever(
             **shared, max_chunks_per_file=max_chunks_per_file
         )
+        from codeatlas.adaptive_retrieval import AdaptiveRetriever
+
+        retrievers["adaptive"] = AdaptiveRetriever(
+            retrievers["bm25"],
+            retrievers["hybrid_diverse"],
+            retrievers["hybrid_graph_diverse"],
+        )
     if query_rewriter is not None:
         retrievers["hybrid_multi_query"] = MultiQueryRetriever(
             hybrid,
@@ -257,4 +306,3 @@ def build_ablation_retrievers(
             candidate_multiplier=query_candidate_multiplier,
         )
     return retrievers
-
