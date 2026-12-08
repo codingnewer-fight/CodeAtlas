@@ -200,6 +200,9 @@ def benchmark_ablation_command(
     query_rewrite: Annotated[
         bool, typer.Option("--query-rewrite/--no-query-rewrite")
     ] = False,
+    diversity: Annotated[
+        bool, typer.Option("--diversity/--no-diversity")
+    ] = False,
     output: Annotated[Path | None, typer.Option("--output")] = None,
 ) -> None:
     """Compare retrieval components, optionally including multi-query variants."""
@@ -216,6 +219,21 @@ def benchmark_ablation_command(
         query_rrf_k=runtime.settings.query_rewrite_rrf_k,
         query_candidate_multiplier=runtime.settings.query_rewrite_candidate_multiplier,
     )
+    if diversity:
+        retrievers["hybrid_diverse"] = HybridRetriever(
+            runtime.storage,
+            runtime.embedder,
+            vector_index=runtime.vector_index,
+            enable_graph=False,
+            max_chunks_per_file=runtime.settings.retrieval_max_chunks_per_file,
+        )
+        retrievers["hybrid_graph_diverse"] = HybridRetriever(
+            runtime.storage,
+            runtime.embedder,
+            vector_index=runtime.vector_index,
+            enable_graph=True,
+            max_chunks_per_file=runtime.settings.retrieval_max_chunks_per_file,
+        )
     result = benchmark_ablation(
         retrievers,
         repository,

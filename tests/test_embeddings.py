@@ -103,3 +103,10 @@ def test_query_rewrite_settings_are_explicit_and_validated(
     monkeypatch.setenv("CODEATLAS_QUERY_REWRITE_ENABLED", "sometimes")
     with pytest.raises(ValueError, match="must be true or false"):
         Settings.from_env()
+
+
+def test_retrieval_file_cap_is_configurable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CODEATLAS_RETRIEVAL_MAX_CHUNKS_PER_FILE", "3")
+    monkeypatch.setenv("CODEATLAS_RETRIEVAL_GRAPH_ENABLED", "false")
+    assert Settings.from_env().retrieval_max_chunks_per_file == 3
+    assert Settings.from_env().retrieval_graph_enabled is False

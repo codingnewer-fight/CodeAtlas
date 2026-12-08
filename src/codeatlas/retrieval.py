@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from codeatlas.ann import PersistentVectorIndex
@@ -31,6 +32,7 @@ class HybridRetriever:
         enable_lexical: bool = True,
         enable_vector: bool = True,
         enable_graph: bool = True,
+        max_chunks_per_file: int | None = None,
     ) -> None:
         self.storage = storage
         self.embedder = embedder
@@ -42,6 +44,9 @@ class HybridRetriever:
         self.enable_lexical = enable_lexical
         self.enable_vector = enable_vector
         self.enable_graph = enable_graph
+        if max_chunks_per_file is not None and max_chunks_per_file < 1:
+            raise ValueError("Maximum chunks per file must be positive")
+        self.max_chunks_per_file = max_chunks_per_file
         if not enable_lexical and not enable_vector:
             raise ValueError("At least one seed retriever must be enabled")
 
@@ -57,22 +62,53 @@ class HybridRetriever:
     ) -> list[list[SearchHit]]:
         if top_k < 1:
             raise ValueError("Top-K must be positive")
-        repository_id = self.storage.repository_id(str(repository.resolve()))
-        query_vectors: dict[int, tuple[float, ...]] = {}
         nonempty = [
             (index, query)
             for index, query in enumerate(queries)
             if query.strip()
         ]
-        if self.enable_vector and nonempty:
-            vectors = self.embedder.embed([query for _, query in nonempty])
-            query_vectors = {
+        if not nonempty:
+            return [[] for _ in queries]
+        repository_id = self.storage.repository_id(str(repository.resolve()))
+        candidate_limit = max(50, top_k * 5)
+        lexical_results: dict[int, list[CodeChunk]] = {}
+        if self.enable_vector and nonempty and self.enable_lexical:
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                embedding = executor.submit(
+                    self.embedder.embed, [query for _, query in nonempty]
+                )
+                lexical_results = {
+                    index: self.storage.lexical_search(repository_id, query, candidate_limit)
+                    for index, query in nonempty
+                }
+                vectors = embedding.result()
+        else:
+            if self.enable_lexical:
+                lexical_results = {
+                    index: self.storage.lexical_search(repository_id, query, candidate_limit)
+                    for index, query in nonempty
+                }
+            vectors = (
+                self.embedder.embed([query for _, query in nonempty])
+                if self.enable_vector and nonempty
+                else []
+            )
+        query_vectors = (
+            {
                 index: vector
                 for (index, _), vector in zip(nonempty, vectors, strict=True)
             }
+            if self.enable_vector
+            else {}
+        )
         return [
             (
-                self._search(repository_id, query, query_vectors.get(index), top_k)
+                self._search(
+                    repository_id,
+                    lexical_results.get(index, []),
+                    query_vectors.get(index),
+                    top_k,
+                )
                 if query.strip()
                 else []
             )
@@ -82,16 +118,11 @@ class HybridRetriever:
     def _search(
         self,
         repository_id: int,
-        query: str,
+        lexical: list[CodeChunk],
         query_vector: tuple[float, ...] | None,
         top_k: int,
     ) -> list[SearchHit]:
         candidate_limit = max(50, top_k * 5)
-        lexical = (
-            self.storage.lexical_search(repository_id, query, candidate_limit)
-            if self.enable_lexical
-            else []
-        )
         vector = []
         if self.enable_vector:
             if query_vector is None:
@@ -127,7 +158,25 @@ class HybridRetriever:
             graph_ranks[chunk.id] = rank
             scores[chunk.id] += self.graph_weight / (self.rrf_k + rank)
 
-        ranked = sorted(scores, key=scores.__getitem__, reverse=True)[:top_k]
+        ranked = sorted(scores, key=scores.__getitem__, reverse=True)
+        if self.max_chunks_per_file is not None:
+            selected: list[str] = []
+            deferred: list[str] = []
+            file_counts: dict[str, int] = defaultdict(int)
+            for chunk_id in ranked:
+                path = chunks[chunk_id].relative_path
+                if file_counts[path] < self.max_chunks_per_file:
+                    selected.append(chunk_id)
+                    file_counts[path] += 1
+                else:
+                    deferred.append(chunk_id)
+                if len(selected) >= top_k:
+                    break
+            if len(selected) < top_k:
+                selected.extend(deferred[: top_k - len(selected)])
+            ranked = selected
+        else:
+            ranked = ranked[:top_k]
         return [
             SearchHit(
                 chunk=chunks[chunk_id],

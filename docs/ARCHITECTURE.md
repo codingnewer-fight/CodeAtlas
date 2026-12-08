@@ -44,6 +44,8 @@ score(d) = w_lexical / (k + rank_lexical(d))
 
 This avoids comparing incomparable BM25 and cosine score scales. Graph expansion follows outgoing calls and reverse caller edges from the strongest lexical/vector candidates.
 
+Query embedding and FTS5 lexical retrieval run concurrently. A bounded process-local cache reuses restored USearch indexes until the on-disk snapshot changes. After RRF, the default result selection takes up to two chunks from each file and fills unused slots with remaining ranked chunks. The cap can be tuned with `CODEATLAS_RETRIEVAL_MAX_CHUNKS_PER_FILE`; graph expansion can be disabled with `CODEATLAS_RETRIEVAL_GRAPH_ENABLED=false`.
+
 When query rewriting is enabled, the original question is retained and the chat model adds
 complementary identifier, control-flow, configuration and failure-handling queries. The base
 retriever embeds those queries in one batch. A second RRF stage merges per-query result lists,

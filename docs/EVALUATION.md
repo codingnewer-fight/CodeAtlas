@@ -69,7 +69,7 @@ Run all retrieval variants against exactly the same cases:
 
 ```powershell
 codeatlas benchmark-ablation datasets\git-history.jsonl --repo D:\repo `
-  --split test --top-k 10 --details `
+  --split test --top-k 10 --details --diversity `
   --output reports\ablation-test.json
 ```
 
@@ -79,6 +79,10 @@ The report compares:
 - `vector`: vector retrieval only;
 - `hybrid`: BM25 + vector weighted RRF;
 - `hybrid_graph`: BM25 + vector + call-graph expansion.
+- `hybrid_diverse`: hybrid retrieval with a per-file Top-K cap; included with `--diversity`.
+- `hybrid_graph_diverse`: hybrid plus graph expansion and a per-file Top-K cap; included with `--diversity`.
+
+The default cap is 2 (`CODEATLAS_RETRIEVAL_MAX_CHUNKS_PER_FILE`). When too few distinct files are available, remaining high-ranked chunks fill the Top-K. Compare `hybrid_graph` and `hybrid_graph_diverse` on the same split before adopting a different cap.
 
 With `CODEATLAS_QUERY_REWRITE_ENABLED=true`, add `--query-rewrite` to the general
 ablation command to include `hybrid_multi_query` and `hybrid_graph_multi_query`.

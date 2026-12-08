@@ -70,3 +70,32 @@ def test_storage_resolves_vector_key_collisions(tmp_path: Path) -> None:
     stats = index.sync(repository_id, stored)
     assert stats.total == 2
 
+
+def test_search_reuses_loaded_index_and_refreshes_after_sync(
+    tmp_path: Path, monkeypatch
+) -> None:
+    index = PersistentVectorIndex(tmp_path / "vectors")
+    first = make_chunk("1" * 64, (1.0, 0.0))
+    second = make_chunk("2" * 64, (0.0, 1.0))
+    index.sync(1, [first])
+    index_path = index.path_for(1)
+    original_read = Path.read_bytes
+    reads = 0
+
+    def counted_read(path: Path) -> bytes:
+        nonlocal reads
+        if path == index_path:
+            reads += 1
+        return original_read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", counted_read)
+    reopened = PersistentVectorIndex(tmp_path / "vectors")
+    assert index.search(1, (1.0, 0.0), 5) == [vector_key_for(first.id)]
+    assert reopened.search(1, (1.0, 0.0), 5) == [vector_key_for(first.id)]
+    assert reads == 1
+
+    reopened.sync(1, [second])
+    reads_after_sync = reads
+    assert index.search(1, (0.0, 1.0), 5) == [vector_key_for(second.id)]
+    assert reads == reads_after_sync + 1
+

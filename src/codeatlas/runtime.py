@@ -35,7 +35,13 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
         vector_index = None
     else:
         raise ValueError(f"Unsupported vector backend: {settings.vector_backend}")
-    retriever = HybridRetriever(storage, embedder, vector_index=vector_index)
+    retriever = HybridRetriever(
+        storage,
+        embedder,
+        vector_index=vector_index,
+        enable_graph=settings.retrieval_graph_enabled,
+        max_chunks_per_file=settings.retrieval_max_chunks_per_file,
+    )
     query_rewriter = (
         LLMQueryRewriter(settings) if settings.query_rewrite_enabled else None
     )

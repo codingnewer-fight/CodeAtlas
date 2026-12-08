@@ -38,6 +38,8 @@ class Settings:
     query_rewrite_max_tokens: int = 256
     query_rewrite_rrf_k: int = 60
     query_rewrite_candidate_multiplier: int = 2
+    retrieval_max_chunks_per_file: int = 2
+    retrieval_graph_enabled: bool = True
 
     @property
     def database_path(self) -> Path:
@@ -100,5 +102,9 @@ class Settings:
             query_rewrite_candidate_multiplier=int(
                 os.getenv("CODEATLAS_QUERY_REWRITE_CANDIDATE_MULTIPLIER", "2")
             ),
+            retrieval_max_chunks_per_file=int(
+                os.getenv("CODEATLAS_RETRIEVAL_MAX_CHUNKS_PER_FILE", "2")
+            ),
+            retrieval_graph_enabled=_env_bool("CODEATLAS_RETRIEVAL_GRAPH_ENABLED", True),
         )
 

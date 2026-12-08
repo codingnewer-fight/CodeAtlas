@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,6 +28,10 @@ class VectorSyncStats:
 
 
 class PersistentVectorIndex:
+    _cache_lock = threading.RLock()
+    _search_cache: OrderedDict[Path, tuple[tuple[int, int], Index]] = OrderedDict()
+    _cache_capacity = 4
+
     def __init__(self, directory: Path) -> None:
         self.directory = directory
         self.directory.mkdir(parents=True, exist_ok=True)
@@ -39,6 +45,8 @@ class PersistentVectorIndex:
     def invalidate(self, repository_id: int) -> None:
         """Remove a stale ANN snapshot so retrieval falls back to exact search."""
         path = self.path_for(repository_id)
+        with self._cache_lock:
+            self._search_cache.pop(path, None)
         if path.exists():
             path.unlink()
 
@@ -46,6 +54,8 @@ class PersistentVectorIndex:
         path = self.path_for(repository_id)
         indexed_chunks = [chunk for chunk in chunks if chunk.embedding]
         if not indexed_chunks:
+            with self._cache_lock:
+                self._search_cache.pop(path, None)
             if path.exists():
                 path.unlink()
             return VectorSyncStats()
@@ -81,6 +91,8 @@ class PersistentVectorIndex:
         temporary = path.with_suffix(".tmp.usearch")
         temporary.write_bytes(index.save())
         os.replace(temporary, path)
+        with self._cache_lock:
+            self._search_cache.pop(path, None)
         return VectorSyncStats(
             added=len(added_keys),
             removed=len(removed_keys),
@@ -91,13 +103,29 @@ class PersistentVectorIndex:
         path = self.path_for(repository_id)
         if not path.exists() or not vector or limit <= 0:
             return []
-        index = Index.restore(bytearray(path.read_bytes()))
+        index = self._cached_index(path)
         if index.ndim != len(vector):
             raise ValueError(
                 f"ANN dimension mismatch: index={index.ndim}, query={len(vector)}"
             )
         matches = index.search(np.asarray(vector, dtype=np.float32), min(limit, len(index)))
         return [int(key) for key in matches.keys]
+
+    @classmethod
+    def _cached_index(cls, path: Path) -> Index:
+        with cls._cache_lock:
+            stat = path.stat()
+            version = (stat.st_mtime_ns, stat.st_size)
+            cached = cls._search_cache.get(path)
+            if cached is not None and cached[0] == version:
+                cls._search_cache.move_to_end(path)
+                return cached[1]
+            index = Index.restore(bytearray(path.read_bytes()))
+            cls._search_cache[path] = (version, index)
+            cls._search_cache.move_to_end(path)
+            while len(cls._search_cache) > cls._cache_capacity:
+                cls._search_cache.popitem(last=False)
+            return index
 
     @staticmethod
     def _load_or_create(path: Path, dimensions: int) -> Index:

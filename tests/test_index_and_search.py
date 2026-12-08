@@ -1,9 +1,11 @@
 from collections.abc import Sequence
 from pathlib import Path
+from threading import Event
 
 from codeatlas.ann import PersistentVectorIndex
 from codeatlas.embeddings import HashingEmbedder
 from codeatlas.indexer import RepositoryIndexer
+from codeatlas.models import CodeChunk
 from codeatlas.retrieval import HybridRetriever
 from codeatlas.storage import Storage
 
@@ -210,4 +212,88 @@ def test_multi_query_search_batches_embeddings(tmp_path: Path) -> None:
     assert embedder.calls == 1
     assert len(results) == 2
     assert all(hits[0].chunk.relative_path == "auth.py" for hits in results)
+
+
+def test_file_diversity_preserves_other_files_in_top_k(tmp_path: Path) -> None:
+    repository = tmp_path / "repo"
+    repository.mkdir()
+    storage = Storage(tmp_path / "index.db")
+    repository_id = storage.ensure_repository(str(repository.resolve()), "hashing-v1-384")
+    chunks = [
+        CodeChunk(
+            id=f"{number + 1:064x}",
+            relative_path="one.py" if number < 4 else "two.py",
+            language="python",
+            symbol=f"match_{number}",
+            kind="function",
+            start_line=number + 1,
+            end_line=number + 1,
+            content="matching code",
+            content_hash=str(number),
+        )
+        for number in range(5)
+    ]
+    storage.replace_file(
+        repository_id=repository_id,
+        relative_path="one.py",
+        language="python",
+        content_hash="one",
+        size_bytes=100,
+        chunks=chunks[:4],
+    )
+    storage.replace_file(
+        repository_id=repository_id,
+        relative_path="two.py",
+        language="python",
+        content_hash="two",
+        size_bytes=100,
+        chunks=chunks[4:],
+    )
+    retriever = HybridRetriever(
+        storage,
+        HashingEmbedder(),
+        enable_vector=False,
+        enable_graph=False,
+        max_chunks_per_file=2,
+    )
+
+    hits = retriever.search(repository, "matching", top_k=3)
+
+    assert [hit.chunk.relative_path for hit in hits] == [
+        "one.py",
+        "one.py",
+        "two.py",
+    ]
+
+
+def test_lexical_search_overlaps_query_embedding(tmp_path: Path, monkeypatch) -> None:
+    repository = tmp_path / "repo"
+    repository.mkdir()
+    (repository / "a.py").write_text("def hello():\n    return 1\n", encoding="utf-8")
+    storage = Storage(tmp_path / "index.db")
+    RepositoryIndexer(storage, HashingEmbedder()).index(repository)
+    lexical_started = Event()
+    original_lexical = storage.lexical_search
+
+    def lexical_search(*args, **kwargs):
+        lexical_started.set()
+        return original_lexical(*args, **kwargs)
+
+    class ConcurrentEmbedder:
+        def embed(self, texts):
+            assert lexical_started.wait(timeout=2)
+            return HashingEmbedder().embed(texts)
+
+    monkeypatch.setattr(storage, "lexical_search", lexical_search)
+    retriever = HybridRetriever(
+        storage, ConcurrentEmbedder(), enable_graph=False
+    )
+    assert retriever.search(repository, "hello", top_k=1)
+
+
+def test_empty_queries_skip_repository_lookup(tmp_path: Path) -> None:
+    retriever = HybridRetriever(
+        Storage(tmp_path / "index.db"), HashingEmbedder()
+    )
+    assert retriever.search_many(tmp_path / "missing", ("", "  ")) == [[], []]
 
