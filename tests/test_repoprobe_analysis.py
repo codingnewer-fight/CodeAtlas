@@ -140,6 +140,6 @@ def test_builds_failure_taxonomy_and_markdown_report(tmp_path: Path) -> None:
     assert summary.by_taxonomy["Architecture"]["normalized_score"] == 0.9
     report = Path(summary.paths["report"]).read_text(encoding="utf-8")
     assert "reproducible local benchmark" in report
-    assert "CodeAtlas release: `v0.8.0`" in report
+    assert "CodeAtlas release: `v0.9.0`" in report
     assert "Automatic failure taxonomy" in report
     assert "Checklist score: 50.0%" in report

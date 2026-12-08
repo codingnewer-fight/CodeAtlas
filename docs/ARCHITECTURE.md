@@ -12,6 +12,7 @@
 | `storage.py` | SQLite metadata, FTS5, vectors, symbols and graph edges |
 | `indexer.py` | Content-hash incremental indexing and deletion reconciliation |
 | `retrieval.py` | BM25/vector/graph candidate generation and weighted RRF |
+| `query_rewrite.py` | Fail-safe LLM query decomposition, caching and multi-query RRF |
 | `answering.py` | Citation-preserving context construction and grounded generation |
 | `evaluation.py` | File-level Recall@K, MRR and latency measurement |
 | `repoprobe_qa.py` | Per-question retrieval/answer traces with atomic checkpoints and resume |
@@ -42,6 +43,12 @@ score(d) = w_lexical / (k + rank_lexical(d))
 ```
 
 This avoids comparing incomparable BM25 and cosine score scales. Graph expansion follows outgoing calls and reverse caller edges from the strongest lexical/vector candidates.
+
+When query rewriting is enabled, the original question is retained and the chat model adds
+complementary identifier, control-flow, configuration and failure-handling queries. The base
+retriever embeds those queries in one batch. A second RRF stage merges per-query result lists,
+so repeated evidence is promoted without comparing raw scores. Invalid JSON, provider errors or
+empty rewrites fall back to the original query instead of failing the search request.
 
 ## Security boundary
 

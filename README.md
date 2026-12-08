@@ -8,6 +8,7 @@ CodeAtlas 的目标不是把代码简单切块后丢进向量库，而是建立�
 - SQLite FTS5/BM25 与向量检索
 - 符号定义、调用边与代码图谱扩展
 - BM25、向量、图谱三路 Reciprocal Rank Fusion（RRF）
+- LLM 查询分解、批量 Multi-Query 检索与第二层 RRF 融合
 - USearch/HNSW 持久化近似向量索引与增量同步
 - 基于文件内容哈希的增量索引与删除同步
 - 文件路径和行号级引用
@@ -22,7 +23,7 @@ CodeAtlas 的目标不是把代码简单切块后丢进向量库，而是建立�
 - 仓库管理、后台索引、流式聊天和源码预览一体化 Web 工作台
 - CLI、FastAPI 与离线评测共用同一检索内核
 
-当前已完成 `v0.8` 应用与评测闭环：索引、检索、代码图谱、问答和评测共用同一存储与运行时；Web 工作台可以管理本地仓库、观察索引进度、进行多轮流式问答，并从回答引用打开带行号的源码证据。CodeAtlas 还可以作为 RepoProbe Agent 运行，将检索、引用校验和 Checklist 答案评分拆成独立指标，并对长时间批量实验进行逐题 checkpoint、失败重试和断点续跑。
+当前已完成 `v0.9` 应用与评测闭环：索引、检索、代码图谱、查询分解、问答和评测共用同一存储与运行时；复杂问题可以由本地 Qwen 拆成互补检索查询，再通过批量 BGE-M3 embedding 和第二层 RRF 合并证据。Web 工作台可以管理本地仓库、观察索引进度、进行多轮流式问答，并从回答引用打开带行号的源码证据。CodeAtlas 还可以作为 RepoProbe Agent 运行，将检索、引用校验和 Checklist 答案评分拆成独立指标，并对长时间批量实验进行逐题 checkpoint、失败重试和断点续跑。
 
 ## 1. 快速开始
 
@@ -73,6 +74,22 @@ codeatlas index "D:\path\to\repository"
 $env:CODEATLAS_CHAT_PROVIDER = "ollama"
 codeatlas ask "用户登录失败时系统会如何重试？" --repo "D:\path\to\repository"
 ```
+
+复杂业务逻辑问题可以显式启用查询改写。原始问题始终保留；模型连接失败、JSON
+格式错误或没有生成有效查询时会自动回退为单查询，不会中断搜索：
+
+```powershell
+$env:CODEATLAS_QUERY_REWRITE_ENABLED = "true"
+$env:CODEATLAS_QUERY_REWRITE_MAX_QUERIES = "4"
+codeatlas rewrite-query "登录失败后，重试、限流和错误返回是怎么串起来的？"
+codeatlas search "登录失败后，重试、限流和错误返回是怎么串起来的？" `
+  --repo "D:\path\to\repository" --top-k 10
+```
+
+查询改写复用 `CODEATLAS_CHAT_*` 模型配置。可通过
+`CODEATLAS_QUERY_REWRITE_TIMEOUT_SECONDS`、`CODEATLAS_QUERY_REWRITE_MAX_TOKENS`、
+`CODEATLAS_QUERY_REWRITE_RRF_K` 和 `CODEATLAS_QUERY_REWRITE_CANDIDATE_MULTIPLIER`
+控制超时、生成长度和融合候选规模。
 
 默认模型为 `qwen2.5:7b-instruct`，默认地址为 `http://localhost:11434/v1`。使用云端或其他 OpenAI 兼容 Chat API 时：
 
@@ -165,10 +182,17 @@ Language detection ──▶ Tree-sitter / symbol-aware chunking
    └──▶ Embedding store ──▶ persistent USearch/HNSW
    └──▶ Symbol + call graph
               │
-Query ────────┴──▶ Three-way RRF retrieval
-                         │
-                         ├──▶ Search results with path:line citations
-                         └──▶ Context builder ─▶ LLM ─▶ grounded answer
+Query ─▶ optional LLM decomposition ─▶ original + rewritten queries
+              │                                  │
+              └──────────────────────────────────┘
+                                                 ▼
+                          BM25 + vector + graph RRF per query
+                                      │  batched embeddings
+                                      ▼
+                              optional query-level RRF
+                                      │
+                                      ├──▶ path:line search evidence
+                                      └──▶ Context builder ─▶ LLM ─▶ grounded answer
 ```
 
 详细设计见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，评测规范见 [docs/EVALUATION.md](docs/EVALUATION.md)，后续计划见 [docs/ROADMAP.md](docs/ROADMAP.md)。
@@ -197,6 +221,11 @@ codeatlas benchmark-ablation datasets\git-history.jsonl `
   --repo "D:\path\to\repository" --split test --top-k 10 `
   --output reports\ablation-test.json
 
+$env:CODEATLAS_QUERY_REWRITE_ENABLED = "true"
+codeatlas benchmark-query-rewrite datasets\git-history.jsonl `
+  --repo "D:\path\to\repository" --split test --top-k 10 `
+  --output reports\query-rewrite-test.json
+
 codeatlas benchmark-repoprobe adk-python `
   --workspace "D:\benchmarks\CodeAtlas" `
   --max-cases 300 --top-k 10
@@ -214,7 +243,7 @@ codeatlas analyze-repoprobe adk-python `
   --catalog "D:\benchmarks\CodeAtlas\sources\RepoProbe"
 ```
 
-输出 Hit Rate@K、Recall@K、MRR、nDCG@K、P50/P95 延迟和逐查询失败详情。`benchmark-ann` 对比 HNSW 与精确余弦检索；`benchmark-ablation` 使用相同标注对比 BM25、向量、两路混合和图扩展混合检索。
+输出 Hit Rate@K、Recall@K、MRR、nDCG@K、P50/P95 延迟和逐查询失败详情。`benchmark-ann` 对比 HNSW 与精确余弦检索；`benchmark-ablation` 使用相同标注对比 BM25、向量、两路混合和图扩展混合检索；`benchmark-query-rewrite` 只改变查询改写与第二层 RRF，用于判断 Multi-Query 的收益是否覆盖额外 LLM 延迟。
 
 Git 历史标注是可扩展的弱监督数据，不等同于人工审核的 Issue-to-File 测试集。正式实验前应审核测试集，并记录被索引的 Git 快照，详见 [docs/EVALUATION.md](docs/EVALUATION.md)。
 
@@ -223,6 +252,8 @@ RepoProbe 一键基准的工作区结构、固定 commit 策略和结果解读�
 首次真实仓库运行见 [google/adk-python pilot benchmark](docs/benchmarks/ADK_PILOT.md)。该报告明确保留了弱标注和小测试集限制，不将 pilot 数字当作正式结论。
 
 完整的 BGE-M3 + Qwen 本地大仓库实验见 [google/adk-python v0.8 reproducible benchmark](docs/benchmarks/ADK_LARGE_REPO_V080.md)：覆盖 1,203 个文件、8,757 个代码块、四路检索消融、30 个 RepoProbe 问题、引用审计、Checklist 评分和自动失败分类。
+
+查询分解的独立对照见 [CodeAtlas v0.9 query-rewrite benchmark](docs/benchmarks/QUERY_REWRITE_V090.md)：在同一快照和 30 条测试集上，Multi-Query 提升 Recall、MRR 和 nDCG，同时完整报告额外在线延迟和适用边界。
 
 ## 4. 开发与验证
 

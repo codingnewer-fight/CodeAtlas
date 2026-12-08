@@ -6,6 +6,7 @@ from codeatlas.ann import PersistentVectorIndex
 from codeatlas.answering import RepositoryAnswerer
 from codeatlas.embeddings import Embedder, build_embedder
 from codeatlas.indexer import RepositoryIndexer
+from codeatlas.query_rewrite import LLMQueryRewriter, MultiQueryRetriever, Retriever
 from codeatlas.retrieval import HybridRetriever
 from codeatlas.settings import Settings
 from codeatlas.storage import Storage
@@ -19,6 +20,8 @@ class Runtime:
     vector_index: PersistentVectorIndex | None
     indexer: RepositoryIndexer
     retriever: HybridRetriever
+    query_rewriter: LLMQueryRewriter | None
+    query_retriever: Retriever
     answerer: RepositoryAnswerer
 
 
@@ -33,6 +36,17 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
     else:
         raise ValueError(f"Unsupported vector backend: {settings.vector_backend}")
     retriever = HybridRetriever(storage, embedder, vector_index=vector_index)
+    query_rewriter = (
+        LLMQueryRewriter(settings) if settings.query_rewrite_enabled else None
+    )
+    query_retriever: Retriever = retriever
+    if query_rewriter is not None:
+        query_retriever = MultiQueryRetriever(
+            retriever,
+            query_rewriter,
+            rrf_k=settings.query_rewrite_rrf_k,
+            candidate_multiplier=settings.query_rewrite_candidate_multiplier,
+        )
     return Runtime(
         settings=settings,
         storage=storage,
@@ -40,6 +54,8 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
         vector_index=vector_index,
         indexer=RepositoryIndexer(storage, embedder, vector_index=vector_index),
         retriever=retriever,
-        answerer=RepositoryAnswerer(retriever, settings),
+        query_rewriter=query_rewriter,
+        query_retriever=query_retriever,
+        answerer=RepositoryAnswerer(query_retriever, settings),
     )
 

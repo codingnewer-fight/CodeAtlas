@@ -5,6 +5,18 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+def _env_bool(name: str, default: bool = False) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    normalized = value.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"{name} must be true or false")
+
+
 @dataclass(slots=True, frozen=True)
 class Settings:
     state_dir: Path
@@ -20,6 +32,12 @@ class Settings:
     chat_completions_url: str = ""
     chat_timeout_seconds: float = 180.0
     chat_max_tokens: int = 2048
+    query_rewrite_enabled: bool = False
+    query_rewrite_max_queries: int = 4
+    query_rewrite_timeout_seconds: float = 60.0
+    query_rewrite_max_tokens: int = 256
+    query_rewrite_rrf_k: int = 60
+    query_rewrite_candidate_multiplier: int = 2
 
     @property
     def database_path(self) -> Path:
@@ -66,5 +84,21 @@ class Settings:
                 os.getenv("CODEATLAS_CHAT_TIMEOUT_SECONDS", "180")
             ),
             chat_max_tokens=int(os.getenv("CODEATLAS_CHAT_MAX_TOKENS", "2048")),
+            query_rewrite_enabled=_env_bool("CODEATLAS_QUERY_REWRITE_ENABLED"),
+            query_rewrite_max_queries=int(
+                os.getenv("CODEATLAS_QUERY_REWRITE_MAX_QUERIES", "4")
+            ),
+            query_rewrite_timeout_seconds=float(
+                os.getenv("CODEATLAS_QUERY_REWRITE_TIMEOUT_SECONDS", "60")
+            ),
+            query_rewrite_max_tokens=int(
+                os.getenv("CODEATLAS_QUERY_REWRITE_MAX_TOKENS", "256")
+            ),
+            query_rewrite_rrf_k=int(
+                os.getenv("CODEATLAS_QUERY_REWRITE_RRF_K", "60")
+            ),
+            query_rewrite_candidate_multiplier=int(
+                os.getenv("CODEATLAS_QUERY_REWRITE_CANDIDATE_MULTIPLIER", "2")
+            ),
         )
 

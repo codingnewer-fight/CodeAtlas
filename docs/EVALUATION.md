@@ -34,6 +34,9 @@ codeatlas evaluate benchmark.jsonl --repo D:\repo --top-k 10 --details `
 
 codeatlas benchmark-ann benchmark.jsonl --repo D:\repo --top-k 10 `
   --output reports\ann-vs-exact.json
+
+codeatlas benchmark-query-rewrite benchmark.jsonl --repo D:\repo --top-k 10 `
+  --output reports\query-rewrite.json
 ```
 
 The ANN comparison runs the same hybrid retriever twice. The only changed component is vector candidate generation: persisted USearch/HNSW versus exact cosine scanning. It reports metric deltas, Top-K result overlap and latency speedup.
@@ -76,6 +79,13 @@ The report compares:
 - `vector`: vector retrieval only;
 - `hybrid`: BM25 + vector weighted RRF;
 - `hybrid_graph`: BM25 + vector + call-graph expansion.
+
+With `CODEATLAS_QUERY_REWRITE_ENABLED=true`, add `--query-rewrite` to the general
+ablation command to include `hybrid_multi_query` and `hybrid_graph_multi_query`.
+`benchmark-query-rewrite` is the cheaper controlled experiment: it changes only query
+rewriting and the second RRF fusion stage while keeping graph expansion disabled. Report its
+end-to-end latency because the LLM rewrite is part of the online path. The original query is
+always included, and provider/parse failures fall back to the baseline query.
 
 Disabled components are not executed, so latency comparisons do not include hidden embedding or graph work. The report includes absolute metrics for every variant and deltas against BM25.
 

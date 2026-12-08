@@ -10,6 +10,7 @@ import typer
 from codeatlas.evaluation import benchmark_ablation, compare_retrievers, evaluate
 from codeatlas.git_history import generate_git_history_cases, write_git_history_dataset
 from codeatlas.progress import index_progress_reporter
+from codeatlas.query_rewrite import MultiQueryRetriever
 from codeatlas.repoprobe import DEFAULT_REPOPROBE_URL
 from codeatlas.repoprobe_agent import run_repoprobe_agent
 from codeatlas.repoprobe_analysis import analyze_repoprobe_results
@@ -50,8 +51,8 @@ def search(
     repository: Annotated[Path, typer.Option("--repo", exists=True, file_okay=False)],
     top_k: Annotated[int, typer.Option(min=1, max=50)] = 10,
 ) -> None:
-    """Search an indexed repository with BM25 + vector + graph RRF."""
-    hits = build_runtime().retriever.search(repository, query, top_k=top_k)
+    """Search with hybrid retrieval and optional LLM multi-query expansion."""
+    hits = build_runtime().query_retriever.search(repository, query, top_k=top_k)
     payload = [
         {
             "rank": rank,
@@ -66,6 +67,19 @@ def search(
         for rank, hit in enumerate(hits, start=1)
     ]
     typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+
+
+@app.command("rewrite-query")
+def rewrite_query(
+    query: Annotated[str, typer.Argument(help="Repository question to decompose")],
+) -> None:
+    """Preview the cached, fail-safe LLM query plan used by multi-query retrieval."""
+    runtime = build_runtime()
+    if runtime.query_rewriter is None:
+        raise typer.BadParameter(
+            "Set CODEATLAS_QUERY_REWRITE_ENABLED=true before rewriting queries"
+        )
+    _emit_json(asdict(runtime.query_rewriter.rewrite(query)), None)
 
 
 @app.command()
@@ -183,14 +197,24 @@ def benchmark_ablation_command(
     top_k: Annotated[int, typer.Option(min=1, max=50)] = 10,
     split: Annotated[str | None, typer.Option("--split")] = None,
     details: Annotated[bool, typer.Option("--details/--no-details")] = False,
+    query_rewrite: Annotated[
+        bool, typer.Option("--query-rewrite/--no-query-rewrite")
+    ] = False,
     output: Annotated[Path | None, typer.Option("--output")] = None,
 ) -> None:
-    """Compare BM25, vector, hybrid and graph-expanded hybrid retrieval."""
+    """Compare retrieval components, optionally including multi-query variants."""
     runtime = build_runtime()
+    if query_rewrite and runtime.query_rewriter is None:
+        raise typer.BadParameter(
+            "Set CODEATLAS_QUERY_REWRITE_ENABLED=true for multi-query ablation"
+        )
     retrievers = build_ablation_retrievers(
         runtime.storage,
         runtime.embedder,
         vector_index=runtime.vector_index,
+        query_rewriter=(runtime.query_rewriter if query_rewrite else None),
+        query_rrf_k=runtime.settings.query_rewrite_rrf_k,
+        query_candidate_multiplier=runtime.settings.query_rewrite_candidate_multiplier,
     )
     result = benchmark_ablation(
         retrievers,
@@ -199,7 +223,64 @@ def benchmark_ablation_command(
         top_k=top_k,
         split=split,
     )
-    _emit_json(result.to_dict(include_cases=details), output)
+    payload = result.to_dict(include_cases=details)
+    if query_rewrite and runtime.query_rewriter is not None:
+        payload["query_rewrite"] = {
+            "statistics": runtime.query_rewriter.statistics,
+            "plans": [asdict(plan) for plan in runtime.query_rewriter.plans],
+        }
+    _emit_json(payload, output)
+
+
+@app.command("benchmark-query-rewrite")
+def benchmark_query_rewrite(
+    dataset: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    repository: Annotated[Path, typer.Option("--repo", exists=True, file_okay=False)],
+    top_k: Annotated[int, typer.Option(min=1, max=50)] = 10,
+    split: Annotated[str | None, typer.Option("--split")] = None,
+    details: Annotated[bool, typer.Option("--details/--no-details")] = True,
+    output: Annotated[Path | None, typer.Option("--output")] = None,
+) -> None:
+    """Measure hybrid retrieval against LLM rewrite + multi-query RRF."""
+    runtime = build_runtime()
+    if runtime.query_rewriter is None:
+        raise typer.BadParameter(
+            "Set CODEATLAS_QUERY_REWRITE_ENABLED=true before running this benchmark"
+        )
+    hybrid = HybridRetriever(
+        runtime.storage,
+        runtime.embedder,
+        vector_index=runtime.vector_index,
+        enable_graph=False,
+    )
+    multi_query = MultiQueryRetriever(
+        hybrid,
+        runtime.query_rewriter,
+        rrf_k=runtime.settings.query_rewrite_rrf_k,
+        candidate_multiplier=runtime.settings.query_rewrite_candidate_multiplier,
+    )
+    result = benchmark_ablation(
+        {"hybrid": hybrid, "hybrid_multi_query": multi_query},
+        repository,
+        dataset,
+        top_k=top_k,
+        baseline="hybrid",
+        split=split,
+    )
+    payload = result.to_dict(include_cases=details)
+    payload["query_rewrite"] = {
+        "configuration": {
+            "model": runtime.settings.chat_model,
+            "max_queries": runtime.settings.query_rewrite_max_queries,
+            "rrf_k": runtime.settings.query_rewrite_rrf_k,
+            "candidate_multiplier": (
+                runtime.settings.query_rewrite_candidate_multiplier
+            ),
+        },
+        "statistics": runtime.query_rewriter.statistics,
+        "plans": [asdict(plan) for plan in runtime.query_rewriter.plans],
+    }
+    _emit_json(payload, output)
 
 
 @app.command("benchmark-repoprobe")

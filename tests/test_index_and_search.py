@@ -188,3 +188,26 @@ def test_ablation_modes_skip_disabled_retrieval_work(tmp_path: Path) -> None:
     assert vector_hits[0].lexical_rank is None
     assert vector_hits[0].vector_rank == 1
 
+
+def test_multi_query_search_batches_embeddings(tmp_path: Path) -> None:
+    repository = tmp_path / "repo"
+    repository.mkdir()
+    (repository / "auth.py").write_text(
+        "def refresh_token():\n    return retry_authentication()\n",
+        encoding="utf-8",
+    )
+    storage = Storage(tmp_path / "index.db")
+    RepositoryIndexer(storage, HashingEmbedder()).index(repository)
+    embedder = CountingEmbedder()
+    retriever = HybridRetriever(storage, embedder, enable_graph=False)
+
+    results = retriever.search_many(
+        repository,
+        ("refresh token", "authentication retry"),
+        top_k=1,
+    )
+
+    assert embedder.calls == 1
+    assert len(results) == 2
+    assert all(hits[0].chunk.relative_path == "auth.py" for hits in results)
+

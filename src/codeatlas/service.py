@@ -31,7 +31,7 @@ async def lifespan(_: FastAPI):
     index_jobs.shutdown(wait=False)
 
 
-app = FastAPI(title="CodeAtlas API", version="0.8.0", lifespan=lifespan)
+app = FastAPI(title="CodeAtlas API", version="0.9.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=WEB_DIRECTORY), name="static")
 
 
@@ -264,7 +264,7 @@ def cancel_index_job(job_id: str) -> dict[str, object]:
 @app.post("/search")
 def search(request: SearchRequest) -> dict[str, object]:
     try:
-        hits = build_runtime().retriever.search(
+        hits = build_runtime().query_retriever.search(
             Path(request.repository), request.query, top_k=request.top_k
         )
     except (OSError, ValueError) as error:

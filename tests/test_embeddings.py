@@ -88,3 +88,18 @@ def test_hashing_embedder_still_remains_zero_configuration() -> None:
     vector = HashingEmbedder(dimensions=8).embed(["refresh token"])[0]
     assert len(vector) == 8
     assert math.isclose(sum(value * value for value in vector), 1.0)
+
+
+def test_query_rewrite_settings_are_explicit_and_validated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CODEATLAS_QUERY_REWRITE_ENABLED", "true")
+    monkeypatch.setenv("CODEATLAS_QUERY_REWRITE_MAX_QUERIES", "5")
+    settings = Settings.from_env()
+
+    assert settings.query_rewrite_enabled is True
+    assert settings.query_rewrite_max_queries == 5
+
+    monkeypatch.setenv("CODEATLAS_QUERY_REWRITE_ENABLED", "sometimes")
+    with pytest.raises(ValueError, match="must be true or false"):
+        Settings.from_env()

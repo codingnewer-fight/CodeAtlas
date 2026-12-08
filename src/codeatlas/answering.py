@@ -9,7 +9,7 @@ import httpx
 
 from codeatlas.grounding import CitationAudit, audit_citations
 from codeatlas.models import SearchHit
-from codeatlas.retrieval import HybridRetriever
+from codeatlas.query_rewrite import Retriever
 from codeatlas.settings import Settings
 
 NO_EVIDENCE_ANSWER = (
@@ -54,7 +54,7 @@ but it is not evidence; only the current repository excerpts are evidence."""
 
 
 class RepositoryAnswerer:
-    def __init__(self, retriever: HybridRetriever, settings: Settings) -> None:
+    def __init__(self, retriever: Retriever, settings: Settings) -> None:
         self.retriever = retriever
         self.settings = settings
 

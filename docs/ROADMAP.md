@@ -33,7 +33,7 @@
 - [x] RepoProbe agent-contract integration and checklist scoring
 - [ ] Hard-negative mining from real repository queries
 - [ ] Code retrieval model fine-tuning
-- [ ] Query rewriting and multi-query retrieval ablations
+- [x] Fail-safe query rewriting, batched multi-query retrieval and RRF ablations
 - [x] Reproducible 1,200-file large-repository benchmark with BGE-M3 and local Qwen
 - [ ] Reviewed large-repository benchmark with Recall@K, MRR, nDCG and latency
 - [x] Automatic failure taxonomy and JSON/Markdown aggregate report
