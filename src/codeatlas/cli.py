@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated
@@ -10,6 +11,7 @@ import typer
 from codeatlas.adaptive_retrieval import AdaptiveRetriever
 from codeatlas.answer_comparison import compare_answer_runs, compare_answer_traces
 from codeatlas.evaluation import benchmark_ablation, benchmark_paired, compare_retrievers, evaluate
+from codeatlas.exact_navigation import ExactNavigationRetriever
 from codeatlas.git_history import generate_git_history_cases, write_git_history_dataset
 from codeatlas.progress import index_progress_reporter
 from codeatlas.query_rewrite import MultiQueryRetriever
@@ -93,7 +95,7 @@ def profile_search(
             f"Unknown variant {variant!r}; choose from {', '.join(retrievers)}"
         )
     retriever = retrievers[variant]
-    if isinstance(retriever, AdaptiveRetriever):
+    if isinstance(retriever, (AdaptiveRetriever, ExactNavigationRetriever)):
         route, hits, timings = retriever.search_with_profile(repository, query, top_k=top_k)
     elif isinstance(retriever, HybridRetriever):
         route = variant
@@ -315,12 +317,12 @@ def benchmark_paired_command(
         warmup=warmup,
     )
     payload = result.to_dict(include_cases=details)
-    for name, retriever in ((baseline, retrievers[baseline]), (candidate, retrievers[candidate])):
-        if isinstance(retriever, AdaptiveRetriever):
-            counts = {"lexical": 0, "hybrid": 0, "graph": 0}
-            for case in result.cases:
-                counts[retriever.route(case.query)] += 1
-            payload.setdefault("route_counts", {})[name] = counts
+    for name, case_side in ((baseline, "baseline"), (candidate, "candidate")):
+        counts = Counter(
+            row.route for case in result.cases if (row := getattr(case, case_side)).route
+        )
+        if counts:
+            payload.setdefault("route_counts", {})[name] = dict(counts)
     _emit_json(payload, output)
 
 

@@ -6,6 +6,7 @@ from codeatlas.adaptive_retrieval import AdaptiveRetriever
 from codeatlas.ann import PersistentVectorIndex
 from codeatlas.answering import RepositoryAnswerer
 from codeatlas.embeddings import Embedder, build_embedder
+from codeatlas.exact_navigation import ExactNavigationRetriever
 from codeatlas.indexer import RepositoryIndexer
 from codeatlas.query_rewrite import LLMQueryRewriter, MultiQueryRetriever, Retriever
 from codeatlas.retrieval import HybridRetriever
@@ -74,6 +75,8 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
             rrf_k=settings.query_rewrite_rrf_k,
             candidate_multiplier=settings.query_rewrite_candidate_multiplier,
         )
+    if settings.exact_navigation_enabled:
+        query_retriever = ExactNavigationRetriever(storage, query_retriever)
     return Runtime(
         settings=settings,
         storage=storage,

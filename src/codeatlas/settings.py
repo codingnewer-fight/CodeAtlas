@@ -43,6 +43,7 @@ class Settings:
     retrieval_max_chunks_per_file: int = 2
     retrieval_graph_enabled: bool = True
     adaptive_retrieval_enabled: bool = False
+    exact_navigation_enabled: bool = False
 
     @property
     def database_path(self) -> Path:
@@ -112,5 +113,6 @@ class Settings:
             ),
             retrieval_graph_enabled=_env_bool("CODEATLAS_RETRIEVAL_GRAPH_ENABLED", True),
             adaptive_retrieval_enabled=_env_bool("CODEATLAS_ADAPTIVE_RETRIEVAL_ENABLED"),
+            exact_navigation_enabled=_env_bool("CODEATLAS_EXACT_NAVIGATION_ENABLED"),
         )
 

@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS chunks (
 
 CREATE INDEX IF NOT EXISTS idx_files_repository ON files(repository_id);
 CREATE INDEX IF NOT EXISTS idx_chunks_repository ON chunks(repository_id);
+CREATE INDEX IF NOT EXISTS idx_chunks_file_lines ON chunks(file_id, start_line, end_line, id);
 
 CREATE TABLE IF NOT EXISTS symbols (
     id TEXT PRIMARY KEY,
@@ -80,6 +81,8 @@ CREATE TABLE IF NOT EXISTS edges (
 
 CREATE INDEX IF NOT EXISTS idx_symbols_repository_name
 ON symbols(repository_id, name);
+CREATE INDEX IF NOT EXISTS idx_symbols_repository_qualified_name
+ON symbols(repository_id, qualified_name);
 CREATE INDEX IF NOT EXISTS idx_symbols_chunk ON symbols(chunk_id);
 CREATE INDEX IF NOT EXISTS idx_edges_repository_target
 ON edges(repository_id, target_name);
@@ -366,6 +369,48 @@ class Storage:
                         edge.line,
                     ),
                 )
+
+    def exact_symbol(self, repository_id: int, identifier: str) -> CodeChunk | None:
+        # The left join keeps unindexed definitions in the ambiguity check.
+        column = "qualified_name" if "." in identifier else "name"
+        with self.connect() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT c.*
+                FROM symbols s LEFT JOIN chunks c ON c.id = s.chunk_id
+                WHERE s.repository_id = ? AND s.{column} = ?
+                LIMIT 2
+                """,
+                (repository_id, identifier),
+            ).fetchall()
+        return self._row_to_chunk(rows[0]) if len(rows) == 1 and rows[0]["id"] else None
+
+    def exact_file(self, repository_id: int, path: str, limit: int) -> list[CodeChunk]:
+        with self.connect() as connection:
+            if "/" in path:
+                files = connection.execute(
+                    "SELECT id FROM files WHERE repository_id = ? AND relative_path = ?",
+                    (repository_id, path),
+                ).fetchall()
+            else:
+                files = connection.execute(
+                    """
+                    SELECT id FROM files WHERE repository_id = ?
+                    AND (relative_path = ? OR substr(relative_path, -?) = ?)
+                    LIMIT 2
+                    """,
+                    (repository_id, path, len(path) + 1, "/" + path),
+                ).fetchall()
+            if len(files) != 1:
+                return []
+            rows = connection.execute(
+                """
+                SELECT * FROM chunks WHERE file_id = ?
+                ORDER BY start_line, end_line, id LIMIT ?
+                """,
+                (files[0]["id"], limit),
+            ).fetchall()
+        return [self._row_to_chunk(row) for row in rows]
 
     def lexical_search(self, repository_id: int, query: str, limit: int) -> list[CodeChunk]:
         expression = fts_query(query)

@@ -24,7 +24,7 @@ CodeAtlas 的目标不是把代码简单切块后丢进向量库，而是建立�
 - 仓库管理、后台索引、流式聊天和源码预览一体化 Web 工作台
 - CLI、FastAPI 与离线评测共用同一检索内核
 
-当前已完成 `v0.15` 应用与评测闭环：索引、检索、代码图谱、查询分解、问答和评测共用同一存储与运行时；复杂问题可以由本地 Qwen 拆成互补检索查询，再通过批量 BGE-M3 embedding 和第二层 RRF 合并证据。Web 工作台可以管理本地仓库、观察索引进度、进行多轮流式问答，并从回答引用打开带行号的源码证据。CodeAtlas 还可以作为 RepoProbe Agent 运行，将检索、引用校验和 Checklist 答案评分拆成独立指标，并对长时间批量实验进行逐题 checkpoint、失败重试和断点续跑。
+当前已完成 `v0.16` 应用与评测闭环：索引、检索、代码图谱、查询分解、问答和评测共用同一存储与运行时；复杂问题可以由本地 Qwen 拆成互补检索查询，再通过批量 BGE-M3 embedding 和第二层 RRF 合并证据。Web 工作台可以管理本地仓库、观察索引进度、进行多轮流式问答，并从回答引用打开带行号的源码证据。CodeAtlas 还可以作为 RepoProbe Agent 运行，将检索、引用校验和 Checklist 答案评分拆成独立指标，并对长时间批量实验进行逐题 checkpoint、失败重试和断点续跑。
 
 ## 1. 快速开始
 
@@ -279,6 +279,8 @@ RepoProbe 一键基准的工作区结构、固定 commit 策略和结果解读�
 同证据提示词对照与风险案例见 [CodeAtlas v0.14 prompt ablation](docs/benchmarks/PROMPT_ABLATION_V014.md)。
 
 检索路由与阶段耗时的试验和失败案例见 [CodeAtlas v0.15 adaptive retrieval](docs/benchmarks/ADAPTIVE_RETRIEVAL_V015.md)。
+
+精确定位使用已建立的符号和文件索引。设置 `CODEATLAS_EXACT_NAVIGATION_ENABLED=true` 后，可以用 `Where is Runner.run_async defined?` 或 `定位 src/google/adk/runners.py` 测试。命中唯一目标时无需调用 embedding，歧义或缺失时继续原有检索。30 道人工编写并逐行核对源码的评测题、分题型数据和复现命令见 [v0.16 精确定位实验](docs/benchmarks/EXACT_NAVIGATION_V016.md)。
 
 ## 4. 开发与验证
 

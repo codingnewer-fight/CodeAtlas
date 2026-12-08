@@ -20,11 +20,14 @@ class EvaluationCase:
     case_id: str = ""
     split: str = ""
     commit: str = ""
+    category: str = ""
+    relevant_locations: tuple[tuple[str, int], ...] = ()
 
     @property
     def labels(self) -> set[str]:
         labels = {f"file:{path}" for path in self.relevant_files}
         labels.update(f"symbol:{symbol}" for symbol in self.relevant_symbols)
+        labels.update(f"line:{path}:{line}" for path, line in self.relevant_locations)
         return labels
 
 
@@ -42,6 +45,7 @@ class QueryResult:
     matched_labels: tuple[str, ...]
     retrieved_chunk_ids: tuple[str, ...]
     retrieved_citations: tuple[str, ...]
+    route: str = ""
 
 
 @dataclass(slots=True, frozen=True)
@@ -128,6 +132,7 @@ class PairedCaseResult:
     candidate: QueryResult
     baseline_missed_labels: tuple[str, ...]
     candidate_missed_labels: tuple[str, ...]
+    category: str = ""
 
 
 @dataclass(slots=True, frozen=True)
@@ -148,6 +153,7 @@ class PairedBenchmarkResult:
     latency_delta_median_ms: float
     outcomes: dict[str, int]
     cases: tuple[PairedCaseResult, ...]
+    by_category: dict[str, dict[str, object]]
 
     def to_dict(self, *, include_cases: bool = True) -> dict[str, object]:
         return {
@@ -167,6 +173,7 @@ class PairedBenchmarkResult:
             "latency_delta_mean_ms": self.latency_delta_mean_ms,
             "latency_delta_median_ms": self.latency_delta_median_ms,
             "outcomes": self.outcomes,
+            "by_category": self.by_category,
             **({"cases": [asdict(case) for case in self.cases]} if include_cases else {}),
         }
 
@@ -190,15 +197,19 @@ def load_cases(dataset_path: Path, *, split: str | None = None) -> list[Evaluati
         row_split = str(row.get("split", "")).strip()
         if split is not None and row_split != split:
             continue
-        relevant_files = tuple(
-            Path(path).as_posix() for path in row.get("relevant_files", [])
-        )
+        relevant_files = tuple(Path(path).as_posix() for path in row.get("relevant_files", []))
         relevant_symbols = tuple(str(symbol) for symbol in row.get("relevant_symbols", []))
+        locations = []
+        for location in row.get("relevant_locations", []):
+            path, separator, line = str(location).rpartition(":")
+            if not path or not separator or not line.isdecimal() or int(line) < 1:
+                raise ValueError(f"Invalid relevant location on line {line_number}: {location!r}")
+            locations.append((Path(path).as_posix(), int(line)))
         if not query:
             raise ValueError(f"Missing query on line {line_number}")
-        if not relevant_files and not relevant_symbols:
+        if not (relevant_files or relevant_symbols or locations):
             raise ValueError(
-                f"Line {line_number} needs relevant_files or relevant_symbols"
+                f"Line {line_number} needs relevant_files or relevant_symbols or relevant_locations"
             )
         cases.append(
             EvaluationCase(
@@ -208,6 +219,8 @@ def load_cases(dataset_path: Path, *, split: str | None = None) -> list[Evaluati
                 case_id=str(row.get("id", row.get("commit", ""))),
                 split=row_split,
                 commit=str(row.get("commit", "")),
+                category=str(row.get("category", "")),
+                relevant_locations=tuple(locations),
             )
         )
     if split is not None and not cases:
@@ -229,6 +242,9 @@ def _labels_for_hit(hit: SearchHit, case: EvaluationCase) -> set[str]:
         labels.add(f"file:{hit.chunk.relative_path}")
     if hit.chunk.symbol in case.relevant_symbols:
         labels.add(f"symbol:{hit.chunk.symbol}")
+    for path, line in case.relevant_locations:
+        if path == hit.chunk.relative_path and hit.chunk.start_line <= line <= hit.chunk.end_line:
+            labels.add(f"line:{path}:{line}")
     return labels
 
 
@@ -238,6 +254,7 @@ def _score_query(
     *,
     top_k: int,
     latency_ms: float,
+    route: str = "",
 ) -> QueryResult:
     matched: set[str] = set()
     relevance: list[int] = []
@@ -252,8 +269,7 @@ def _score_query(
 
     recall = len(matched) / len(case.labels)
     discounted_gain = sum(
-        relevant / math.log2(rank + 1)
-        for rank, relevant in enumerate(relevance, start=1)
+        relevant / math.log2(rank + 1) for rank, relevant in enumerate(relevance, start=1)
     )
     ideal_relevant = min(len(case.labels), top_k)
     ideal_gain = sum(1.0 / math.log2(rank + 1) for rank in range(1, ideal_relevant + 1))
@@ -268,6 +284,7 @@ def _score_query(
         ndcg_at_k=discounted_gain / ideal_gain if ideal_gain else 0.0,
         latency_ms=latency_ms,
         matched_labels=tuple(sorted(matched)),
+        route=route,
         retrieved_chunk_ids=tuple(hit.chunk.id for hit in results[:top_k]),
         retrieved_citations=tuple(hit.chunk.citation for hit in results[:top_k]),
     )
@@ -285,16 +302,12 @@ def evaluate_cases(
         started = time.perf_counter()
         results = retriever.search(repository, case.query, top_k=top_k)
         latency_ms = (time.perf_counter() - started) * 1000
-        query_results.append(
-            _score_query(case, results, top_k=top_k, latency_ms=latency_ms)
-        )
+        query_results.append(_score_query(case, results, top_k=top_k, latency_ms=latency_ms))
 
     return _aggregate_query_results(query_results, top_k=top_k)
 
 
-def _aggregate_query_results(
-    query_results: list[QueryResult], *, top_k: int
-) -> EvaluationResult:
+def _aggregate_query_results(query_results: list[QueryResult], *, top_k: int) -> EvaluationResult:
     count = len(query_results)
     latencies = [result.latency_ms for result in query_results]
     hits = sum(result.hit for result in query_results)
@@ -314,9 +327,7 @@ def _aggregate_query_results(
             else 0.0
         ),
         ndcg_at_k=(
-            statistics.fmean(result.ndcg_at_k for result in query_results)
-            if query_results
-            else 0.0
+            statistics.fmean(result.ndcg_at_k for result in query_results) if query_results else 0.0
         ),
         latency_mean_ms=statistics.fmean(latencies) if latencies else 0.0,
         latency_p50_ms=_percentile(latencies, 0.50),
@@ -347,9 +358,7 @@ def benchmark_paired(
         raise ValueError("Dataset contains no evaluation cases")
 
     retrievers = {baseline_name: baseline, candidate_name: candidate}
-    samples: dict[str, list[list[QueryResult]]] = {
-        name: [[] for _ in cases] for name in retrievers
-    }
+    samples: dict[str, list[list[QueryResult]]] = {name: [[] for _ in cases] for name in retrievers}
     if warmup:
         for retriever in retrievers.values():
             retriever.search(repository, cases[0].query, top_k=top_k)
@@ -362,11 +371,16 @@ def benchmark_paired(
                 else (candidate_name, baseline_name)
             )
             for name in order:
+                retriever = retrievers[name]
+                routed_search = getattr(retriever, "search_with_route", None)
                 started = time.perf_counter()
-                hits = retrievers[name].search(repository, case.query, top_k=top_k)
+                if callable(routed_search):
+                    route, hits = routed_search(repository, case.query, top_k=top_k)
+                else:
+                    route, hits = "", retriever.search(repository, case.query, top_k=top_k)
                 latency_ms = (time.perf_counter() - started) * 1000
                 samples[name][index].append(
-                    _score_query(case, hits, top_k=top_k, latency_ms=latency_ms)
+                    _score_query(case, hits, top_k=top_k, latency_ms=latency_ms, route=route)
                 )
 
     summarized: dict[str, list[QueryResult]] = {
@@ -404,6 +418,7 @@ def benchmark_paired(
         paired_cases.append(
             PairedCaseResult(
                 case_id=case.case_id,
+                category=case.category,
                 query=case.query,
                 relevant_labels=tuple(sorted(case.labels)),
                 outcome=outcome,
@@ -422,6 +437,17 @@ def benchmark_paired(
             )
         )
     latency_deltas = [case.latency_delta_ms for case in paired_cases]
+    by_category = {}
+    for category in sorted({case.category for case in paired_cases if case.category}):
+        group = [case for case in paired_cases if case.category == category]
+        by_category[category] = {
+            "baseline": _aggregate_query_results(
+                [case.baseline for case in group], top_k=top_k
+            ).to_dict(include_cases=False),
+            "candidate": _aggregate_query_results(
+                [case.candidate for case in group], top_k=top_k
+            ).to_dict(include_cases=False),
+        }
     return PairedBenchmarkResult(
         repository=str(repository.resolve()),
         dataset=str(dataset_path.resolve()),
@@ -439,6 +465,7 @@ def benchmark_paired(
         latency_delta_median_ms=statistics.median(latency_deltas),
         outcomes=outcomes,
         cases=tuple(paired_cases),
+        by_category=by_category,
     )
 
 

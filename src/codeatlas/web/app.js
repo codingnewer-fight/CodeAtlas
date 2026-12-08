@@ -358,7 +358,6 @@ async function streamQuestion(query, history, assistant) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
-  let provisional = "";
   let finalResult = null;
   while (true) {
     const { value, done } = await reader.read();
@@ -371,10 +370,7 @@ async function streamQuestion(query, history, assistant) {
       if (!parsed) continue;
       if (parsed.event === "evidence") {
         renderEvidence(parsed.data.citations || []);
-      } else if (parsed.event === "delta") {
-        provisional += parsed.data.text || "";
-        assistant.content.textContent = provisional;
-        elements.messages.scrollTop = elements.messages.scrollHeight;
+        assistant.content.textContent = "正在生成并校验代码引用…";
       } else if (parsed.event === "done") {
         finalResult = parsed.data;
         assistant.message.classList.remove("provisional");
@@ -390,6 +386,7 @@ async function streamQuestion(query, history, assistant) {
     }
     if (done) break;
   }
+  if (finalResult === null) throw new Error("连接已结束，未收到校验结果");
   return finalResult;
 }
 
@@ -399,7 +396,7 @@ async function submitQuestion(query) {
   const priorHistory = [...state.history];
   state.sending = true;
   setComposerEnabled(false);
-  elements.composerHint.textContent = "正在检索并生成，流式内容尚未完成引用校验";
+  elements.composerHint.textContent = "正在检索并生成回答，引用校验后显示正文";
   addMessage("user", query.trim());
   const assistant = addMessage("assistant", "正在检索代码证据…", { provisional: true });
   renderEvidence([]);

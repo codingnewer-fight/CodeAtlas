@@ -44,6 +44,7 @@
 - [x] Raw answer and citation-format diagnostics with isolated prompt-run tags
 - [x] Controlled prompt comparison with matched retrieval evidence and citation outcomes
 - [x] Opt-in query routing and per-stage retrieval timing with paired benchmark support
+- [x] Exact navigation and a pinned, source-checked line-level retrieval pilot
 - [ ] Interactive trace viewer
 
 ## v0.4 - Agent/RAG application

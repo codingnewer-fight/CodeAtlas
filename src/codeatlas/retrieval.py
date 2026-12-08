@@ -15,6 +15,7 @@ from codeatlas.storage import Storage
 
 if TYPE_CHECKING:
     from codeatlas.adaptive_retrieval import AdaptiveRetriever
+    from codeatlas.exact_navigation import ExactNavigationRetriever
 
 
 def _dot(left: tuple[float, ...], right: tuple[float, ...]) -> float:
@@ -256,7 +257,9 @@ def build_ablation_retrievers(
     query_rrf_k: int = 60,
     query_candidate_multiplier: int = 2,
     max_chunks_per_file: int | None = None,
-) -> dict[str, HybridRetriever | MultiQueryRetriever | AdaptiveRetriever]:
+) -> dict[
+    str, HybridRetriever | MultiQueryRetriever | AdaptiveRetriever | ExactNavigationRetriever
+]:
     shared = {
         "storage": storage,
         "embedder": embedder,
@@ -264,7 +267,9 @@ def build_ablation_retrievers(
     }
     hybrid = HybridRetriever(**shared, enable_graph=False)
     hybrid_graph = HybridRetriever(**shared)
-    retrievers: dict[str, HybridRetriever | MultiQueryRetriever] = {
+    retrievers: dict[
+        str, HybridRetriever | MultiQueryRetriever | AdaptiveRetriever | ExactNavigationRetriever
+    ] = {
         "bm25": HybridRetriever(
             **shared,
             enable_vector=False,
@@ -279,9 +284,10 @@ def build_ablation_retrievers(
         "hybrid_graph": hybrid_graph,
     }
     if max_chunks_per_file is not None:
-        retrievers["hybrid_diverse"] = HybridRetriever(
+        diverse = HybridRetriever(
             **shared, enable_graph=False, max_chunks_per_file=max_chunks_per_file
         )
+        retrievers["hybrid_diverse"] = diverse
         retrievers["hybrid_graph_diverse"] = HybridRetriever(
             **shared, max_chunks_per_file=max_chunks_per_file
         )
@@ -292,6 +298,9 @@ def build_ablation_retrievers(
             retrievers["hybrid_diverse"],
             retrievers["hybrid_graph_diverse"],
         )
+        from codeatlas.exact_navigation import ExactNavigationRetriever
+
+        retrievers["exact_navigation"] = ExactNavigationRetriever(storage, diverse)
     if query_rewriter is not None:
         retrievers["hybrid_multi_query"] = MultiQueryRetriever(
             hybrid,
