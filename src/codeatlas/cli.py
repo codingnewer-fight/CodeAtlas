@@ -417,6 +417,7 @@ def trace_repoprobe_command(
     resume_answers: Annotated[bool, typer.Option("--resume/--restart")] = True,
     answer_attempts: Annotated[int, typer.Option(min=1, max=5)] = 2,
     retrieval_variant: Annotated[str | None, typer.Option("--variant")] = None,
+    run_tag: Annotated[str | None, typer.Option("--run-tag")] = None,
 ) -> None:
     """Trace RepoProbe question retrieval and optionally generate grounded answers."""
     summary = run_repoprobe_question_traces(
@@ -431,6 +432,7 @@ def trace_repoprobe_command(
         resume_answers=resume_answers,
         answer_attempts=answer_attempts,
         retrieval_variant=retrieval_variant,
+        run_tag=run_tag,
         progress=lambda message: typer.echo(f"[CodeAtlas] {message}"),
     )
     _emit_json(summary.to_dict(), None)

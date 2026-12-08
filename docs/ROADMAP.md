@@ -41,6 +41,7 @@
 - [x] Pending/accepted human-label review workflow for weak-label datasets
 - [x] Variant-isolated RepoProbe answer traces, scores and per-question comparison
 - [x] Citation checks against excerpts actually included in the LLM context
+- [x] Raw answer and citation-format diagnostics with isolated prompt-run tags
 - [ ] Interactive trace viewer
 
 ## v0.4 - Agent/RAG application

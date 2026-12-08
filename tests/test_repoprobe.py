@@ -210,6 +210,9 @@ def test_runs_repoprobe_retrieval_benchmark(
         generate_answers=True,
     )
     assert answer_summary.answered_questions == 1
+    assert "generated_answer" in json.loads(
+        Path(answer_summary.paths["traces"]).read_text(encoding="utf-8")
+    )
     assert answer_summary.answers_with_citations == 1
     assert answer_summary.answers_with_invalid_citations == 0
     assert answer_summary.answer_failures == 0
@@ -228,6 +231,19 @@ def test_runs_repoprobe_retrieval_benchmark(
     assert variant_summary.resumed_questions == 0
     assert variant_summary.paths["traces"] != answer_summary.paths["traces"]
     assert variant_summary.configuration["retrieval_variant"] == "hybrid_diverse"
+
+    tagged_summary = run_repoprobe_question_traces(
+        "adk-python",
+        workspace,
+        catalog_root=catalog_root,
+        top_k=2,
+        max_questions=1,
+        generate_answers=True,
+        retrieval_variant="hybrid_diverse",
+        run_tag="prompt_v013",
+    )
+    assert tagged_summary.paths["traces"] != variant_summary.paths["traces"]
+    assert tagged_summary.configuration["run_tag"] == "prompt_v013"
 
     def unexpected_answer(*args, **kwargs):
         raise AssertionError("completed answers should be resumed from the checkpoint")

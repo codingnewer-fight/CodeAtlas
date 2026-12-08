@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import statistics
 import time
 from collections.abc import Callable
@@ -52,6 +53,8 @@ class QuestionTrace:
     evidence: tuple[EvidenceTrace, ...]
     context_citations: tuple[str, ...] | None = None
     answer: str | None = None
+    generated_answer: str | None = None
+    format_repairable: bool = False
     answer_latency_ms: float | None = None
     citation_audit: CitationAudit | None = None
     answer_attempts: int = 0
@@ -81,6 +84,7 @@ class QuestionTraceSummary:
     answer_failures: int
     resumed_questions: int
     paths: dict[str, str]
+    format_repairable_answers: int = 0
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -174,6 +178,12 @@ def _load_jsonl(output: Path) -> list[QuestionTrace]:
                         else None
                     ),
                     answer=(str(payload["answer"]) if payload.get("answer") else None),
+                    generated_answer=(
+                        str(payload["generated_answer"])
+                        if payload.get("generated_answer") is not None
+                        else None
+                    ),
+                    format_repairable=bool(payload.get("format_repairable", False)),
                     answer_latency_ms=(
                         float(payload["answer_latency_ms"])
                         if payload.get("answer_latency_ms") is not None
@@ -202,6 +212,8 @@ def _question_trace(
     retrieval_latency_ms: float,
     preview_characters: int,
     answer: str | None,
+    generated_answer: str | None,
+    format_repairable: bool,
     answer_latency_ms: float | None,
     answer_attempts: int = 0,
     answer_error: str | None = None,
@@ -220,6 +232,8 @@ def _question_trace(
         evidence=_evidence(hits, preview_characters=preview_characters),
         context_citations=tuple(hit.chunk.citation for hit in context_hits),
         answer=answer,
+        generated_answer=generated_answer,
+        format_repairable=format_repairable,
         answer_latency_ms=answer_latency_ms,
         citation_audit=(
             audit_citations(answer, context_hits) if answer is not None else None
@@ -242,6 +256,7 @@ def run_repoprobe_question_traces(
     resume_answers: bool = True,
     answer_attempts: int = 2,
     retrieval_variant: str | None = None,
+    run_tag: str | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> QuestionTraceSummary:
     workspace = workspace.resolve()
@@ -260,6 +275,8 @@ def run_repoprobe_question_traces(
         raise ValueError("No RepoProbe questions selected")
     if answer_attempts < 1:
         raise ValueError("Answer attempts must be at least 1")
+    if run_tag is not None and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", run_tag):
+        raise ValueError("Run tag must use lowercase letters, digits, hyphens or underscores")
 
     repository_path = prepare_pinned_repository(repository, workspace)
     snapshot_name = repository.snapshot_commit[:12]
@@ -294,7 +311,7 @@ def run_repoprobe_question_traces(
     )
 
     mode = "answers" if generate_answers else "traces"
-    variant_suffix = f"-{retrieval_variant}" if retrieval_variant else ""
+    variant_suffix = "".join(f"-{part}" for part in (retrieval_variant, run_tag) if part)
     traces_path = result_dir / f"repoprobe-question-{mode}{variant_suffix}.jsonl"
     summary_path = result_dir / f"repoprobe-question-{mode}{variant_suffix}-summary.json"
     if generate_answers and resume_answers and summary_path.is_file():
@@ -310,6 +327,7 @@ def run_repoprobe_question_traces(
             "answer_attempts": answer_attempts,
             "top_k": top_k,
             "retrieval_variant": retrieval_variant or "default",
+            "run_tag": run_tag or "default",
         }
         if any(previous_config.get(key) != value for key, value in required_config.items()):
             raise ValueError(
@@ -342,6 +360,8 @@ def run_repoprobe_question_traces(
         hits = retriever.search(repository_path, question.question, top_k=top_k)
         retrieval_latency_ms = (time.perf_counter() - started) * 1000
         answer: str | None = None
+        generated_answer: str | None = None
+        format_repairable = False
         answer_latency_ms: float | None = None
         attempts_used = 0
         answer_error: str | None = None
@@ -350,9 +370,12 @@ def run_repoprobe_question_traces(
             for attempt in range(1, answer_attempts + 1):
                 attempts_used = attempt
                 try:
-                    answer = runtime.answerer.answer_from_hits(
+                    result = runtime.answerer.answer_from_hits(
                         question.question, hits
-                    ).answer
+                    )
+                    answer = result.answer
+                    generated_answer = result.generated_answer
+                    format_repairable = result.format_repairable
                     answer_error = None
                     break
                 except ChatProviderError as error:
@@ -369,6 +392,8 @@ def run_repoprobe_question_traces(
                 retrieval_latency_ms=retrieval_latency_ms,
                 preview_characters=preview_characters,
                 answer=answer,
+                generated_answer=generated_answer,
+                format_repairable=format_repairable,
                 answer_latency_ms=answer_latency_ms,
                 answer_attempts=attempts_used,
                 answer_error=answer_error,
@@ -405,6 +430,7 @@ def run_repoprobe_question_traces(
             "top_k": top_k,
             "mode": mode,
             "retrieval_variant": retrieval_variant or "default",
+            "run_tag": run_tag or "default",
         },
         questions=len(traces),
         retrieval_latency_mean_ms=statistics.fmean(latencies),
@@ -431,6 +457,7 @@ def run_repoprobe_question_traces(
             "traces": str(traces_path),
             "summary": str(summary_path),
         },
+        format_repairable_answers=sum(trace.format_repairable for trace in traces),
     )
     _write_json(summary.to_dict(), summary_path)
     notify(f"Wrote RepoProbe question {mode} to {traces_path}")

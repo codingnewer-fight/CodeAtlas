@@ -54,6 +54,7 @@ def _view(trace: dict[str, object], score: dict[str, object]) -> dict[str, objec
     if not isinstance(valid_citations, list) or not isinstance(invalid_citations, list):
         raise ValueError(f"Question {trace['question_id']} has an invalid citation audit")
     answer = str(trace.get("answer") or "")
+    generated_answer = trace.get("generated_answer")
     answer_error = str(trace.get("answer_error") or "")
     grounded = bool(valid_citations) and not invalid_citations
     if bool(score.get("citation_grounded", False)) != grounded:
@@ -71,6 +72,10 @@ def _view(trace: dict[str, object], score: dict[str, object]) -> dict[str, objec
         stage = "no_context_evidence"
     elif answer_error or not answer:
         stage = "answer_error"
+    elif not grounded and invalid_citations:
+        stage = "invalid_citation_refusal"
+    elif not grounded and generated_answer is not None:
+        stage = "missing_citation_refusal"
     elif not grounded:
         stage = "grounding_refusal"
     elif normalized_score is None:
@@ -86,6 +91,8 @@ def _view(trace: dict[str, object], score: dict[str, object]) -> dict[str, objec
         "valid_citations": [str(item) for item in valid_citations],
         "invalid_citations": [str(item) for item in invalid_citations],
         "answer": answer,
+        "generated_answer": generated_answer,
+        "format_repairable": bool(trace.get("format_repairable", False)),
         "answer_error": answer_error,
         "grounded": grounded,
         "normalized_score": normalized_score,

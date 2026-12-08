@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -30,6 +31,8 @@ class ConversationTurn:
 class AnswerResult:
     answer: str
     hits: tuple[SearchHit, ...]
+    generated_answer: str = ""
+    format_repairable: bool = False
     citation_audit: CitationAudit | None = None
     grounded: bool = True
     refusal_reason: str | None = None
@@ -51,6 +54,23 @@ For example: [[src/auth.py:10-42]]. If evidence is insufficient, say what is mis
 of guessing. Explain behavior, data flow and failure cases precisely. Do not invent files,
 symbols or APIs. Conversation history may resolve references such as 'it' or 'that function',
 but it is not evidence; only the current repository excerpts are evidence."""
+
+_SINGLE_CITATION = re.compile(r"(?<!\[)\[([^\[\]\n]+:\d+-\d+)\](?!\])")
+_CODE_FENCE = re.compile(r"(```.*?```)", re.DOTALL)
+
+
+def normalize_citation_markers(generated: str, hits: Sequence[SearchHit]) -> str:
+    """Repair single-bracket syntax only for citations present in the LLM context."""
+    allowed = {hit.chunk.citation for hit in hits}
+    parts = _CODE_FENCE.split(generated)
+    for index in range(0, len(parts), 2):
+        parts[index] = _SINGLE_CITATION.sub(
+            lambda match: (
+                f"[[{match.group(1)}]]" if match.group(1) in allowed else match.group(0)
+            ),
+            parts[index],
+        )
+    return "".join(parts)
 
 
 class RepositoryAnswerer:
@@ -194,6 +214,12 @@ class RepositoryAnswerer:
         forced_reason: str | None = None,
     ) -> AnswerResult:
         audit = audit_citations(generated, hits)
+        repaired = normalize_citation_markers(generated, hits)
+        repairable = (
+            not audit.grounded
+            and repaired != generated
+            and audit_citations(repaired, hits).grounded
+        )
         reason = forced_reason
         if reason is None and not audit.cited:
             reason = "missing_citations"
@@ -207,6 +233,8 @@ class RepositoryAnswerer:
                 else (NO_EVIDENCE_ANSWER if reason == "no_evidence" else UNVERIFIED_ANSWER)
             ),
             hits=tuple(hits),
+            generated_answer=generated,
+            format_repairable=repairable,
             citation_audit=audit,
             grounded=grounded,
             refusal_reason=reason,

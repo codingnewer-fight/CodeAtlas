@@ -14,6 +14,7 @@ from codeatlas.answering import (
     AnswerStreamEvent,
     ConversationTurn,
     RepositoryAnswerer,
+    normalize_citation_markers,
 )
 from codeatlas.models import CodeChunk, SearchHit
 from codeatlas.settings import Settings
@@ -156,6 +157,7 @@ def test_sync_answer_blocks_unverifiable_generation(
     assert result.answer == UNVERIFIED_ANSWER
     assert result.grounded is False
     assert result.refusal_reason == reason
+    assert result.generated_answer == generated
 
 
 def test_no_evidence_refuses_without_calling_chat_provider(
@@ -202,6 +204,33 @@ def test_citation_to_retrieved_but_truncated_chunk_is_rejected(
     assert [hit.chunk.citation for hit in result.hits] == ["src/auth.py:10-20"]
     assert result.grounded is False
     assert result.refusal_reason == "invalid_citations"
+
+
+def test_repairs_only_known_single_bracket_citations_outside_code() -> None:
+    generated = (
+        "A claim [src/auth.py:10-20]. Unknown [missing.py:1-2].\n"
+        "```text\n[src/auth.py:10-20]\n```"
+    )
+    repaired = normalize_citation_markers(generated, [_hit()])
+    assert "A claim [[src/auth.py:10-20]]." in repaired
+    assert "Unknown [missing.py:1-2]." in repaired
+    assert "```text\n[src/auth.py:10-20]\n```" in repaired
+
+
+def test_single_bracket_marker_is_diagnosed_without_releasing_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answerer = RepositoryAnswerer(_Retriever([_hit()]), _settings(tmp_path))
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda *args, **kwargs: _chat_response("It retries [src/auth.py:10-20]."),
+    )
+    result = answerer.answer_from_hits("What happens?", [_hit()])
+    assert result.grounded is False
+    assert result.answer == UNVERIFIED_ANSWER
+    assert result.generated_answer == "It retries [src/auth.py:10-20]."
+    assert result.format_repairable is True
 
 
 class _StreamResponse:

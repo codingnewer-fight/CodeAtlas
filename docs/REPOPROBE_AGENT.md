@@ -94,6 +94,8 @@ Use the same pinned repository, question set, Top-K, answer model and prompt set
 
 For controlled comparisons set `CODEATLAS_CHAT_TEMPERATURE=0` for both answer runs. A changed answer model, temperature, Top-K or retrieval variant requires `--restart`; the answer runner rejects incompatible completed checkpoints.
 
+Use `--run-tag <name>` on `trace-repoprobe` to keep prompt or temperature experiments in separate files. Answer traces retain the delivered answer and the raw model output locally. A `format_repairable` flag identifies single-bracket references to an exact supplied citation, but CodeAtlas still blocks the answer until it has valid citations; syntax alone does not establish factual support. Do not publish raw model output as a verified answer.
+
 ```powershell
 $workspace = "D:\benchmarks\CodeAtlas"
 $results = "$workspace\results\google__adk-python\<snapshot>"
