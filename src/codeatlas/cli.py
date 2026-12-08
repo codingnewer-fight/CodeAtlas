@@ -10,6 +10,7 @@ import typer
 
 from codeatlas.adaptive_retrieval import AdaptiveRetriever
 from codeatlas.answer_comparison import compare_answer_runs, compare_answer_traces
+from codeatlas.candidate_diagnostics import diagnose_candidates
 from codeatlas.evaluation import benchmark_ablation, benchmark_paired, compare_retrievers, evaluate
 from codeatlas.exact_navigation import ExactNavigationRetriever
 from codeatlas.git_history import generate_git_history_cases, write_git_history_dataset
@@ -324,6 +325,33 @@ def benchmark_paired_command(
         if counts:
             payload.setdefault("route_counts", {})[name] = dict(counts)
     _emit_json(payload, output)
+
+
+@app.command("diagnose-candidates")
+def diagnose_candidates_command(
+    dataset: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    repository: Annotated[Path, typer.Option("--repo", exists=True, file_okay=False)],
+    variant: Annotated[str, typer.Option("--variant")] = "hybrid_diverse",
+    split: Annotated[str | None, typer.Option("--split")] = None,
+    category: Annotated[str | None, typer.Option("--category")] = None,
+    top_k: Annotated[int, typer.Option(min=1, max=50)] = 10,
+    output: Annotated[Path | None, typer.Option("--output")] = None,
+) -> None:
+    """Track the first matching rank per labeled location through retrieval."""
+    runtime = build_runtime()
+    retrievers = build_ablation_retrievers(
+        runtime.storage,
+        runtime.embedder,
+        vector_index=runtime.vector_index,
+        max_chunks_per_file=runtime.settings.retrieval_max_chunks_per_file,
+    )
+    retriever = retrievers.get(variant)
+    if not isinstance(retriever, HybridRetriever):
+        raise typer.BadParameter("Choose a single-pass retriever such as hybrid_diverse")
+    payload = diagnose_candidates(
+        retriever, repository, dataset, top_k=top_k, split=split, category=category
+    )
+    _emit_json({"variant": variant, "split": split, "category": category, **payload}, output)
 
 
 @app.command("prepare-review")

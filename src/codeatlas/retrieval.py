@@ -8,6 +8,7 @@ from time import perf_counter
 from typing import TYPE_CHECKING
 
 from codeatlas.ann import PersistentVectorIndex
+from codeatlas.call_ranking import prefers_runtime_code, runtime_weight
 from codeatlas.embeddings import Embedder
 from codeatlas.models import CodeChunk, SearchHit
 from codeatlas.query_rewrite import MultiQueryRetriever, QueryRewriter
@@ -38,6 +39,7 @@ class HybridRetriever:
         enable_lexical: bool = True,
         enable_vector: bool = True,
         enable_graph: bool = True,
+        prefer_runtime_calls: bool = False,
         max_chunks_per_file: int | None = None,
     ) -> None:
         self.storage = storage
@@ -50,6 +52,7 @@ class HybridRetriever:
         self.enable_lexical = enable_lexical
         self.enable_vector = enable_vector
         self.enable_graph = enable_graph
+        self.prefer_runtime_calls = prefer_runtime_calls
         if max_chunks_per_file is not None and max_chunks_per_file < 1:
             raise ValueError("Maximum chunks per file must be positive")
         self.max_chunks_per_file = max_chunks_per_file
@@ -68,6 +71,13 @@ class HybridRetriever:
         timings["total_ms"] = (perf_counter() - start) * 1000
         return hits, timings
 
+    def search_with_candidates(
+        self, repository: Path, query: str, *, top_k: int = 10
+    ) -> tuple[list[SearchHit], dict[str, list[CodeChunk]]]:
+        candidates: dict[str, list[CodeChunk]] = {}
+        hits = self.search_many(repository, (query,), top_k=top_k, _candidates=candidates)[0]
+        return hits, candidates
+
     def search_many(
         self,
         repository: Path,
@@ -75,6 +85,7 @@ class HybridRetriever:
         *,
         top_k: int = 10,
         _profile: dict[str, float] | None = None,
+        _candidates: dict[str, list[CodeChunk]] | None = None,
     ) -> list[list[SearchHit]]:
         if top_k < 1:
             raise ValueError("Top-K must be positive")
@@ -141,6 +152,8 @@ class HybridRetriever:
                     query_vectors.get(index),
                     top_k,
                     _profile,
+                    query=query,
+                    candidates=_candidates,
                 )
                 if query.strip()
                 else []
@@ -155,6 +168,9 @@ class HybridRetriever:
         query_vector: tuple[float, ...] | None,
         top_k: int,
         profile: dict[str, float] | None = None,
+        *,
+        query: str,
+        candidates: dict[str, list[CodeChunk]] | None = None,
     ) -> list[SearchHit]:
         candidate_limit = max(50, top_k * 5)
         vector = []
@@ -199,7 +215,16 @@ class HybridRetriever:
             graph_ranks[chunk.id] = rank
             scores[chunk.id] += self.graph_weight / (self.rrf_k + rank)
 
+        if self.prefer_runtime_calls and prefers_runtime_code(query):
+            for chunk_id in scores:
+                scores[chunk_id] *= runtime_weight(chunks[chunk_id].relative_path)
+
         ranked = sorted(scores, key=scores.__getitem__, reverse=True)
+        if candidates is not None:
+            candidates.update(
+                lexical=lexical, vector=vector, graph=graph,
+                before_file_limit=[chunks[chunk_id] for chunk_id in ranked],
+            )
         if self.max_chunks_per_file is not None:
             selected: list[str] = []
             deferred: list[str] = []
@@ -288,6 +313,10 @@ def build_ablation_retrievers(
             **shared, enable_graph=False, max_chunks_per_file=max_chunks_per_file
         )
         retrievers["hybrid_diverse"] = diverse
+        retrievers["call_source"] = HybridRetriever(
+            **shared, enable_graph=False, max_chunks_per_file=max_chunks_per_file,
+            prefer_runtime_calls=True,
+        )
         retrievers["hybrid_graph_diverse"] = HybridRetriever(
             **shared, max_chunks_per_file=max_chunks_per_file
         )
