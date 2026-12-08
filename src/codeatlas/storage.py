@@ -9,7 +9,7 @@ from pathlib import Path
 
 from codeatlas.ann import MAX_VECTOR_KEY, vector_key_for
 from codeatlas.models import CodeChunk, RepositoryRecord, SymbolDefinition, SymbolEdge
-from codeatlas.text import fts_query, lexical_document
+from codeatlas.text import code_tokens, fts_query, lexical_document
 
 CURRENT_INDEX_VERSION = 4
 
@@ -86,6 +86,8 @@ ON symbols(repository_id, qualified_name);
 CREATE INDEX IF NOT EXISTS idx_symbols_chunk ON symbols(chunk_id);
 CREATE INDEX IF NOT EXISTS idx_edges_repository_target
 ON edges(repository_id, target_name);
+CREATE INDEX IF NOT EXISTS idx_edges_file_kind_line
+ON edges(file_id, kind, line, id);
 CREATE INDEX IF NOT EXISTS idx_edges_repository_source
 ON edges(repository_id, source_qualified_name);
 
@@ -451,6 +453,65 @@ class Storage:
             ).fetchall()
         chunks_by_key = {int(row["vector_key"]): self._row_to_chunk(row) for row in rows}
         return [chunks_by_key[key] for key in vector_keys if key in chunks_by_key]
+
+    def scoped_call_sites(
+        self, repository_id: int, caller: str, terms: set[str], *, limit: int = 3
+    ) -> list[CodeChunk]:
+        """Return indexed chunks covering relevant outgoing call lines within one definition."""
+        if not terms or limit < 1:
+            return []
+        with self.connect() as connection:
+            column = "qualified_name" if "." in caller else "name"
+            scopes = connection.execute(
+                f"""
+                SELECT file_id, start_line, end_line
+                FROM symbols
+                WHERE repository_id = ? AND {column} = ?
+                LIMIT 2
+                """,
+                (repository_id, caller),
+            ).fetchall()
+            if len(scopes) != 1:
+                return []
+            scope = scopes[0]
+            file_id = scope["file_id"]
+            edges = connection.execute(
+                """
+                SELECT id, line, target_name FROM edges
+                WHERE file_id = ? AND kind = 'call' AND line BETWEEN ? AND ?
+                ORDER BY line, id LIMIT 256
+                """,
+                (file_id, scope["start_line"], scope["end_line"]),
+            ).fetchall()
+            matching = [
+                (len(terms.intersection(code_tokens(edge["target_name"]))), edge["line"])
+                for edge in edges
+            ]
+            lines = list(dict.fromkeys(
+                line for count, line in sorted(matching, key=lambda item: (-item[0], item[1]))
+                if count
+            ))[:24]
+            if not lines:
+                return []
+            placeholders = ",".join("(?, ?)" for _ in lines)
+            values = tuple(value for index, line in enumerate(lines) for value in (index, line))
+            rows = connection.execute(
+                f"""
+                WITH target_lines(priority, line) AS (VALUES {placeholders}),
+                candidates AS (
+                    SELECT chunks.id, min(target_lines.priority) AS priority
+                    FROM target_lines JOIN chunks ON chunks.file_id = ?
+                      AND chunks.start_line <= target_lines.line
+                      AND chunks.end_line >= target_lines.line
+                    GROUP BY chunks.id
+                )
+                SELECT c.* FROM candidates JOIN chunks c ON c.id = candidates.id
+                ORDER BY candidates.priority, c.end_line - c.start_line, c.start_line, c.id
+                LIMIT ?
+                """,
+                (*values, file_id, limit),
+            ).fetchall()
+        return [self._row_to_chunk(row) for row in rows]
 
     def graph_neighbors(
         self,

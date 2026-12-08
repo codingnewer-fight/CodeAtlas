@@ -43,6 +43,7 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
         vector_index=vector_index,
         enable_graph=settings.retrieval_graph_enabled,
         prefer_runtime_calls=settings.call_source_rerank_enabled,
+        enable_scoped_calls=settings.scoped_calls_enabled,
         max_chunks_per_file=settings.retrieval_max_chunks_per_file,
     )
     query_rewriter = LLMQueryRewriter(settings) if settings.query_rewrite_enabled else None
@@ -61,6 +62,7 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
             vector_index=vector_index,
             enable_graph=False,
             prefer_runtime_calls=settings.call_source_rerank_enabled,
+            enable_scoped_calls=settings.scoped_calls_enabled,
             max_chunks_per_file=settings.retrieval_max_chunks_per_file,
         )
         graph = HybridRetriever(
@@ -68,6 +70,7 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
             embedder,
             vector_index=vector_index,
             prefer_runtime_calls=settings.call_source_rerank_enabled,
+            enable_scoped_calls=settings.scoped_calls_enabled,
             max_chunks_per_file=settings.retrieval_max_chunks_per_file,
         )
         query_retriever = AdaptiveRetriever(lexical, hybrid, graph)

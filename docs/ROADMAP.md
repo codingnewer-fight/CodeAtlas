@@ -46,6 +46,7 @@
 - [x] Opt-in query routing and per-stage retrieval timing with paired benchmark support
 - [x] Exact navigation and a pinned, source-checked line-level retrieval pilot
 - [x] Candidate diagnostics with source, fusion and file diversity ranks
+- [x] Scoped outgoing call-site expansion with line-aware chunk lookup
 - [ ] Interactive trace viewer
 
 ## v0.4 - Agent/RAG application

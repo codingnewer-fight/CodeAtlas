@@ -8,7 +8,7 @@ from time import perf_counter
 from typing import TYPE_CHECKING
 
 from codeatlas.ann import PersistentVectorIndex
-from codeatlas.call_ranking import prefers_runtime_code, runtime_weight
+from codeatlas.call_ranking import prefers_runtime_code, runtime_weight, scoped_call_request
 from codeatlas.embeddings import Embedder
 from codeatlas.models import CodeChunk, SearchHit
 from codeatlas.query_rewrite import MultiQueryRetriever, QueryRewriter
@@ -40,6 +40,7 @@ class HybridRetriever:
         enable_vector: bool = True,
         enable_graph: bool = True,
         prefer_runtime_calls: bool = False,
+        enable_scoped_calls: bool = False,
         max_chunks_per_file: int | None = None,
     ) -> None:
         self.storage = storage
@@ -53,6 +54,7 @@ class HybridRetriever:
         self.enable_vector = enable_vector
         self.enable_graph = enable_graph
         self.prefer_runtime_calls = prefer_runtime_calls
+        self.enable_scoped_calls = enable_scoped_calls
         if max_chunks_per_file is not None and max_chunks_per_file < 1:
             raise ValueError("Maximum chunks per file must be positive")
         self.max_chunks_per_file = max_chunks_per_file
@@ -219,6 +221,26 @@ class HybridRetriever:
             for chunk_id in scores:
                 scores[chunk_id] *= runtime_weight(chunks[chunk_id].relative_path)
 
+        call_sites: list[CodeChunk] = []
+        if self.enable_scoped_calls:
+            started = perf_counter()
+            seeds = sorted(scores, key=scores.__getitem__, reverse=True)[:12]
+            request = scoped_call_request(query, [chunks[chunk_id] for chunk_id in seeds])
+            if request is not None:
+                caller, terms = request
+                call_sites = self.storage.scoped_call_sites(repository_id, caller, terms)
+                for rank, chunk in enumerate(call_sites, start=1):
+                    chunks[chunk.id] = chunk
+                    # Call-line matches in an identified caller are stronger than a name match.
+                    scores[chunk.id] += 1.75 / (self.rrf_k + rank)
+                    graph_ranks.setdefault(chunk.id, rank)
+                if profile is not None:
+                    elapsed = (perf_counter() - started) * 1000
+                    profile["call_sites_ms"] = elapsed
+                    fusion_started += elapsed / 1000
+            if candidates is not None:
+                candidates["call_sites"] = call_sites
+
         ranked = sorted(scores, key=scores.__getitem__, reverse=True)
         if candidates is not None:
             candidates.update(
@@ -316,6 +338,10 @@ def build_ablation_retrievers(
         retrievers["call_source"] = HybridRetriever(
             **shared, enable_graph=False, max_chunks_per_file=max_chunks_per_file,
             prefer_runtime_calls=True,
+        )
+        retrievers["call_sites"] = HybridRetriever(
+            **shared, enable_graph=False, max_chunks_per_file=max_chunks_per_file,
+            prefer_runtime_calls=True, enable_scoped_calls=True,
         )
         retrievers["hybrid_graph_diverse"] = HybridRetriever(
             **shared, max_chunks_per_file=max_chunks_per_file
