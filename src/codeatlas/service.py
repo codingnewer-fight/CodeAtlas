@@ -31,7 +31,7 @@ async def lifespan(_: FastAPI):
     index_jobs.shutdown(wait=False)
 
 
-app = FastAPI(title="CodeAtlas API", version="0.13.0", lifespan=lifespan)
+app = FastAPI(title="CodeAtlas API", version="0.14.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=WEB_DIRECTORY), name="static")
 
 

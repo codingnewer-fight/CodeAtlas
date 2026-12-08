@@ -33,6 +33,7 @@ class Settings:
     chat_timeout_seconds: float = 180.0
     chat_max_tokens: int = 2048
     chat_temperature: float = 0.1
+    answer_prompt_style: str = "baseline"
     query_rewrite_enabled: bool = False
     query_rewrite_max_queries: int = 4
     query_rewrite_timeout_seconds: float = 60.0
@@ -88,6 +89,7 @@ class Settings:
             ),
             chat_max_tokens=int(os.getenv("CODEATLAS_CHAT_MAX_TOKENS", "2048")),
             chat_temperature=float(os.getenv("CODEATLAS_CHAT_TEMPERATURE", "0.1")),
+            answer_prompt_style=os.getenv("CODEATLAS_ANSWER_PROMPT_STYLE", "baseline").lower(),
             query_rewrite_enabled=_env_bool("CODEATLAS_QUERY_REWRITE_ENABLED"),
             query_rewrite_max_queries=int(
                 os.getenv("CODEATLAS_QUERY_REWRITE_MAX_QUERIES", "4")

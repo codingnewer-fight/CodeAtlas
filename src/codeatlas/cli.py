@@ -7,7 +7,7 @@ from typing import Annotated
 
 import typer
 
-from codeatlas.answer_comparison import compare_answer_runs
+from codeatlas.answer_comparison import compare_answer_runs, compare_answer_traces
 from codeatlas.evaluation import benchmark_ablation, benchmark_paired, compare_retrievers, evaluate
 from codeatlas.git_history import generate_git_history_cases, write_git_history_dataset
 from codeatlas.progress import index_progress_reporter
@@ -161,9 +161,7 @@ def generate_git_dataset(
     max_query_characters: Annotated[int, typer.Option(min=20)] = 1000,
     since: Annotated[str | None, typer.Option("--since")] = None,
     until: Annotated[str | None, typer.Option("--until")] = None,
-    existing_only: Annotated[
-        bool, typer.Option("--existing-only/--include-deleted")
-    ] = True,
+    existing_only: Annotated[bool, typer.Option("--existing-only/--include-deleted")] = True,
     exclude_path_leaks: Annotated[
         bool, typer.Option("--exclude-path-leaks/--allow-path-leaks")
     ] = True,
@@ -199,12 +197,8 @@ def benchmark_ablation_command(
     top_k: Annotated[int, typer.Option(min=1, max=50)] = 10,
     split: Annotated[str | None, typer.Option("--split")] = None,
     details: Annotated[bool, typer.Option("--details/--no-details")] = False,
-    query_rewrite: Annotated[
-        bool, typer.Option("--query-rewrite/--no-query-rewrite")
-    ] = False,
-    diversity: Annotated[
-        bool, typer.Option("--diversity/--no-diversity")
-    ] = False,
+    query_rewrite: Annotated[bool, typer.Option("--query-rewrite/--no-query-rewrite")] = False,
+    diversity: Annotated[bool, typer.Option("--diversity/--no-diversity")] = False,
     output: Annotated[Path | None, typer.Option("--output")] = None,
 ) -> None:
     """Compare retrieval components, optionally including multi-query variants."""
@@ -220,9 +214,7 @@ def benchmark_ablation_command(
         query_rewriter=(runtime.query_rewriter if query_rewrite else None),
         query_rrf_k=runtime.settings.query_rewrite_rrf_k,
         query_candidate_multiplier=runtime.settings.query_rewrite_candidate_multiplier,
-        max_chunks_per_file=(
-            runtime.settings.retrieval_max_chunks_per_file if diversity else None
-        ),
+        max_chunks_per_file=(runtime.settings.retrieval_max_chunks_per_file if diversity else None),
     )
     result = benchmark_ablation(
         retrievers,
@@ -343,9 +335,7 @@ def benchmark_query_rewrite(
             "model": runtime.settings.chat_model,
             "max_queries": runtime.settings.query_rewrite_max_queries,
             "rrf_k": runtime.settings.query_rewrite_rrf_k,
-            "candidate_multiplier": (
-                runtime.settings.query_rewrite_candidate_multiplier
-            ),
+            "candidate_multiplier": (runtime.settings.query_rewrite_candidate_multiplier),
         },
         "statistics": runtime.query_rewriter.statistics,
         "plans": [asdict(plan) for plan in runtime.query_rewriter.plans],
@@ -506,6 +496,16 @@ def score_repoprobe_command(
     _emit_json(summary.to_dict(), None)
 
 
+@app.command("compare-answer-traces")
+def compare_answer_traces_command(
+    baseline_answers: Annotated[Path, typer.Option("--baseline-answers", exists=True)],
+    candidate_answers: Annotated[Path, typer.Option("--candidate-answers", exists=True)],
+    output: Annotated[Path, typer.Option("--output")],
+) -> None:
+    """Compare prompt runs only if question text and retrieved excerpts match."""
+    _emit_json(compare_answer_traces(baseline_answers, candidate_answers), output)
+
+
 @app.command("compare-repoprobe-answers")
 def compare_repoprobe_answers_command(
     baseline_answers: Annotated[Path, typer.Option("--baseline-answers", exists=True)],
@@ -559,4 +559,3 @@ def serve(
 
 if __name__ == "__main__":
     app()
-

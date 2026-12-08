@@ -324,6 +324,7 @@ def run_repoprobe_question_traces(
             "chat_timeout_seconds": runtime.settings.chat_timeout_seconds,
             "chat_max_tokens": runtime.settings.chat_max_tokens,
             "chat_temperature": runtime.settings.chat_temperature,
+            "answer_prompt_style": runtime.settings.answer_prompt_style,
             "answer_attempts": answer_attempts,
             "top_k": top_k,
             "retrieval_variant": retrieval_variant or "default",
@@ -424,6 +425,9 @@ def run_repoprobe_question_traces(
             ),
             "chat_temperature": (
                 runtime.settings.chat_temperature if generate_answers else 0
+            ),
+            "answer_prompt_style": (
+                runtime.settings.answer_prompt_style if generate_answers else ""
             ),
             "answer_attempts": answer_attempts if generate_answers else 0,
             "repoprobe_catalog_commit": catalog_revision(catalog_path),

@@ -136,6 +136,25 @@ def test_answerer_accepts_explicit_completions_endpoint(
     assert requested == ["http://127.0.0.1:8730/api/chat"]
 
 
+def test_citation_map_prompt_lists_only_supplied_markers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = replace(_settings(tmp_path), answer_prompt_style="citation_map")
+    answerer = RepositoryAnswerer(_Retriever([_hit()]), settings)
+    request: dict[str, object] = {}
+
+    def fake_post(url: str, **kwargs: object) -> httpx.Response:
+        request.update(kwargs)
+        return _chat_response("It retries [[src/auth.py:10-20]].")
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    assert answerer.answer_from_hits("What happens?", [_hit()]).grounded
+    content = request["json"]["messages"][-1]["content"]
+    assert "Available citation markers:" in content
+    assert "[[src/auth.py:10-20]]" in content
+    assert "Place an exact citation marker immediately" in content
+
+
 @pytest.mark.parametrize(
     ("generated", "reason"),
     [

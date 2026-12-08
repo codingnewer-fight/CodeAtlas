@@ -205,6 +205,8 @@ class RepositoryAnswerer:
             )
         if not 0 <= self.settings.chat_temperature <= 2:
             raise ValueError("CODEATLAS_CHAT_TEMPERATURE must be between 0 and 2")
+        if self.settings.answer_prompt_style not in {"baseline", "citation_map"}:
+            raise ValueError("CODEATLAS_ANSWER_PROMPT_STYLE must be baseline or citation_map")
 
     def _guard_answer(
         self,
@@ -246,6 +248,19 @@ class RepositoryAnswerer:
         hits: list[SearchHit],
         history: Sequence[ConversationTurn],
     ) -> list[dict[str, str]]:
+        if self.settings.answer_prompt_style == "citation_map":
+            markers = ", ".join(f"[[{hit.chunk.citation}]]" for hit in hits)
+            instruction = (
+                f"Available citation markers:\n{markers}\n\n"
+                "Answer only the current question. Keep the answer concise. "
+                "Place an exact citation marker immediately after every code claim. "
+                "If the excerpts do not support an answer, say what evidence is missing."
+            )
+        else:
+            instruction = (
+                "Answer only the current question. Cite every code claim with the exact "
+                "[[path:start-end]] marker shown above."
+            )
         messages = [{"role": "system", "content": SYSTEM_PROMPT}]
         messages.extend({"role": turn.role, "content": turn.content} for turn in history)
         messages.append(
@@ -254,8 +269,7 @@ class RepositoryAnswerer:
                 "content": (
                     f"Current repository excerpts:\n{self._context(hits)}\n\n"
                     f"Current question:\n{question}\n\n"
-                    "Answer only the current question. Cite every code claim with the exact "
-                    "[[path:start-end]] marker shown above."
+                    f"{instruction}"
                 ),
             }
         )

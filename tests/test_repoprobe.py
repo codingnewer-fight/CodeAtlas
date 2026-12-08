@@ -285,6 +285,17 @@ def test_runs_repoprobe_retrieval_benchmark(
             max_questions=1,
             generate_answers=True,
         )
+    monkeypatch.setenv("CODEATLAS_CHAT_TEMPERATURE", "0.1")
+    monkeypatch.setenv("CODEATLAS_ANSWER_PROMPT_STYLE", "citation_map")
+    with pytest.raises(ValueError, match="--restart"):
+        run_repoprobe_question_traces(
+            "adk-python",
+            workspace,
+            catalog_root=catalog_root,
+            top_k=2,
+            max_questions=1,
+            generate_answers=True,
+        )
 
 
 def test_checkpoints_failures_and_retries_them_on_resume(

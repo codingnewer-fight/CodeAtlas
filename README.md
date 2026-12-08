@@ -23,7 +23,7 @@ CodeAtlas 的目标不是把代码简单切块后丢进向量库，而是建立�
 - 仓库管理、后台索引、流式聊天和源码预览一体化 Web 工作台
 - CLI、FastAPI 与离线评测共用同一检索内核
 
-当前已完成 `v0.13` 应用与评测闭环：索引、检索、代码图谱、查询分解、问答和评测共用同一存储与运行时；复杂问题可以由本地 Qwen 拆成互补检索查询，再通过批量 BGE-M3 embedding 和第二层 RRF 合并证据。Web 工作台可以管理本地仓库、观察索引进度、进行多轮流式问答，并从回答引用打开带行号的源码证据。CodeAtlas 还可以作为 RepoProbe Agent 运行，将检索、引用校验和 Checklist 答案评分拆成独立指标，并对长时间批量实验进行逐题 checkpoint、失败重试和断点续跑。
+当前已完成 `v0.14` 应用与评测闭环：索引、检索、代码图谱、查询分解、问答和评测共用同一存储与运行时；复杂问题可以由本地 Qwen 拆成互补检索查询，再通过批量 BGE-M3 embedding 和第二层 RRF 合并证据。Web 工作台可以管理本地仓库、观察索引进度、进行多轮流式问答，并从回答引用打开带行号的源码证据。CodeAtlas 还可以作为 RepoProbe Agent 运行，将检索、引用校验和 Checklist 答案评分拆成独立指标，并对长时间批量实验进行逐题 checkpoint、失败重试和断点续跑。
 
 ## 1. 快速开始
 
@@ -272,6 +272,8 @@ RepoProbe 一键基准的工作区结构、固定 commit 策略和结果解读�
 检索策略对答案、引用和 Checklist 分数的影响见 [CodeAtlas v0.12 answer comparison](docs/benchmarks/ANSWER_COMPARISON_V012.md)。
 
 原始答案诊断与提示词试跑见 [CodeAtlas v0.13 answer diagnostics](docs/benchmarks/ANSWER_DIAGNOSTICS_V013.md)。
+
+同证据提示词对照与风险案例见 [CodeAtlas v0.14 prompt ablation](docs/benchmarks/PROMPT_ABLATION_V014.md)。
 
 ## 4. 开发与验证
 

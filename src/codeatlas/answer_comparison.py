@@ -60,12 +60,8 @@ def _view(trace: dict[str, object], score: dict[str, object]) -> dict[str, objec
     if bool(score.get("citation_grounded", False)) != grounded:
         raise ValueError(f"Score has a stale citation audit for {trace['question_id']}")
     successful_attempts = int(score.get("successful_attempts", 0))
-    normalized_score = (
-        float(score.get("normalized_score", 0.0)) if successful_attempts else None
-    )
-    grounded_score = (
-        None if normalized_score is None else normalized_score if grounded else 0.0
-    )
+    normalized_score = float(score.get("normalized_score", 0.0)) if successful_attempts else None
+    grounded_score = None if normalized_score is None else normalized_score if grounded else 0.0
     if not retrieved:
         stage = "no_retrieval_evidence"
     elif not context:
@@ -101,6 +97,104 @@ def _view(trace: dict[str, object], score: dict[str, object]) -> dict[str, objec
         "hallucination": bool(score.get("hallucination", False)) if successful_attempts else None,
         "retrieval_latency_ms": float(trace.get("retrieval_latency_ms", 0.0)),
         "answer_latency_ms": trace.get("answer_latency_ms"),
+    }
+
+
+def compare_answer_traces(
+    baseline_answers: Path,
+    candidate_answers: Path,
+) -> dict[str, object]:
+    """Compare citation outcomes only when both runs used identical retrieved excerpts."""
+    baseline = _load_rows(baseline_answers)
+    candidate = _load_rows(candidate_answers)
+    _check_ids(set(baseline), candidate, candidate_answers)
+
+    cases: list[dict[str, object]] = []
+    for question_id, first in baseline.items():
+        second = candidate[question_id]
+        if first.get("question") != second.get("question"):
+            raise ValueError(f"Question text differs between answer runs: {question_id}")
+        for trace in (first, second):
+            evidence = trace.get("evidence")
+            context = trace.get("context_citations")
+            audit = trace.get("citation_audit")
+            if not isinstance(evidence, list) or not isinstance(context, list):
+                raise ValueError(f"Missing retrieval evidence for {question_id}")
+            if not isinstance(audit, dict) or not all(
+                isinstance(audit.get(key), list) for key in ("valid", "invalid")
+            ):
+                raise ValueError(f"Missing citation audit for {question_id}")
+
+        def excerpt_signature(trace: dict[str, object]) -> list[tuple[str, str]]:
+            return [
+                (str(item.get("citation", "")), str(item.get("preview", "")))
+                for item in trace["evidence"]
+                if isinstance(item, dict)
+            ]
+
+        if (
+            excerpt_signature(first) != excerpt_signature(second)
+            or first["context_citations"] != second["context_citations"]
+        ):
+            raise ValueError(f"Retrieval evidence differs for {question_id}")
+
+        def outcome(trace: dict[str, object]) -> dict[str, object]:
+            audit = trace["citation_audit"]
+            valid = audit["valid"]
+            invalid = audit["invalid"]
+            return {
+                "grounded": bool(trace.get("answer"))
+                and bool(valid)
+                and not invalid
+                and not trace.get("answer_error"),
+                "valid_citations": valid,
+                "invalid_citations": invalid,
+                "format_repairable": bool(trace.get("format_repairable", False)),
+                "answer_error": str(trace.get("answer_error") or ""),
+                "answer": str(trace.get("answer") or ""),
+                "generated_answer": str(trace.get("generated_answer") or ""),
+            }
+
+        cases.append(
+            {
+                "question_id": question_id,
+                "question": first["question"],
+                "baseline": outcome(first),
+                "candidate": outcome(second),
+            }
+        )
+
+    first_grounded = sum(bool(case["baseline"]["grounded"]) for case in cases)
+    second_grounded = sum(bool(case["candidate"]["grounded"]) for case in cases)
+    return {
+        "questions": len(cases),
+        "same_retrieval_evidence": True,
+        "metric_definition": (
+            "Citation-valid final answer: nonempty answer with at least one exact supplied "
+            "citation and no invalid citations or answer error. This does not test "
+            "factual support, completeness, or safety."
+        ),
+        "baseline_grounded": first_grounded,
+        "candidate_grounded": second_grounded,
+        "new_grounded": sum(
+            bool(case["candidate"]["grounded"] and not case["baseline"]["grounded"])
+            for case in cases
+        ),
+        "lost_grounded": sum(
+            bool(case["baseline"]["grounded"] and not case["candidate"]["grounded"])
+            for case in cases
+        ),
+        "baseline_format_repairable": sum(
+            bool(case["baseline"]["format_repairable"]) for case in cases
+        ),
+        "candidate_format_repairable": sum(
+            bool(case["candidate"]["format_repairable"]) for case in cases
+        ),
+        "sources": {
+            "baseline_answers": str(baseline_answers.resolve()),
+            "candidate_answers": str(candidate_answers.resolve()),
+        },
+        "cases": cases,
     }
 
 
@@ -156,9 +250,7 @@ def compare_answer_runs(
             grounded_delta = float(second_grounded) - float(first_grounded)
             grounded_deltas.append(grounded_delta)
             grounded_outcome = (
-                "improved"
-                if grounded_delta > 0
-                else "regressed" if grounded_delta < 0 else "tied"
+                "improved" if grounded_delta > 0 else "regressed" if grounded_delta < 0 else "tied"
             )
         grounded_outcomes[grounded_outcome] += 1
         new_grounded += bool(second["grounded"] and not first["grounded"])
