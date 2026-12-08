@@ -213,6 +213,7 @@ def build_ablation_retrievers(
     query_rewriter: QueryRewriter | None = None,
     query_rrf_k: int = 60,
     query_candidate_multiplier: int = 2,
+    max_chunks_per_file: int | None = None,
 ) -> dict[str, HybridRetriever | MultiQueryRetriever]:
     shared = {
         "storage": storage,
@@ -235,6 +236,13 @@ def build_ablation_retrievers(
         "hybrid": hybrid,
         "hybrid_graph": hybrid_graph,
     }
+    if max_chunks_per_file is not None:
+        retrievers["hybrid_diverse"] = HybridRetriever(
+            **shared, enable_graph=False, max_chunks_per_file=max_chunks_per_file
+        )
+        retrievers["hybrid_graph_diverse"] = HybridRetriever(
+            **shared, max_chunks_per_file=max_chunks_per_file
+        )
     if query_rewriter is not None:
         retrievers["hybrid_multi_query"] = MultiQueryRetriever(
             hybrid,

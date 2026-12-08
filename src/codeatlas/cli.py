@@ -7,7 +7,7 @@ from typing import Annotated
 
 import typer
 
-from codeatlas.evaluation import benchmark_ablation, compare_retrievers, evaluate
+from codeatlas.evaluation import benchmark_ablation, benchmark_paired, compare_retrievers, evaluate
 from codeatlas.git_history import generate_git_history_cases, write_git_history_dataset
 from codeatlas.progress import index_progress_reporter
 from codeatlas.query_rewrite import MultiQueryRetriever
@@ -18,6 +18,7 @@ from codeatlas.repoprobe_benchmark import run_repoprobe_benchmark
 from codeatlas.repoprobe_qa import run_repoprobe_question_traces
 from codeatlas.repoprobe_scoring import run_repoprobe_checklist_scoring
 from codeatlas.retrieval import HybridRetriever, build_ablation_retrievers
+from codeatlas.review_dataset import finalize_review, prepare_review
 from codeatlas.runtime import build_runtime
 
 app = typer.Typer(no_args_is_help=True, help="CodeAtlas repository retrieval and Q&A")
@@ -218,22 +219,10 @@ def benchmark_ablation_command(
         query_rewriter=(runtime.query_rewriter if query_rewrite else None),
         query_rrf_k=runtime.settings.query_rewrite_rrf_k,
         query_candidate_multiplier=runtime.settings.query_rewrite_candidate_multiplier,
+        max_chunks_per_file=(
+            runtime.settings.retrieval_max_chunks_per_file if diversity else None
+        ),
     )
-    if diversity:
-        retrievers["hybrid_diverse"] = HybridRetriever(
-            runtime.storage,
-            runtime.embedder,
-            vector_index=runtime.vector_index,
-            enable_graph=False,
-            max_chunks_per_file=runtime.settings.retrieval_max_chunks_per_file,
-        )
-        retrievers["hybrid_graph_diverse"] = HybridRetriever(
-            runtime.storage,
-            runtime.embedder,
-            vector_index=runtime.vector_index,
-            enable_graph=True,
-            max_chunks_per_file=runtime.settings.retrieval_max_chunks_per_file,
-        )
     result = benchmark_ablation(
         retrievers,
         repository,
@@ -248,6 +237,68 @@ def benchmark_ablation_command(
             "plans": [asdict(plan) for plan in runtime.query_rewriter.plans],
         }
     _emit_json(payload, output)
+
+
+@app.command("benchmark-paired")
+def benchmark_paired_command(
+    dataset: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    repository: Annotated[Path, typer.Option("--repo", exists=True, file_okay=False)],
+    baseline: Annotated[str, typer.Option("--baseline")] = "hybrid",
+    candidate: Annotated[str, typer.Option("--candidate")] = "hybrid_diverse",
+    top_k: Annotated[int, typer.Option(min=1, max=50)] = 10,
+    split: Annotated[str | None, typer.Option("--split")] = None,
+    repeats: Annotated[int, typer.Option(min=1, max=10)] = 2,
+    warmup: Annotated[bool, typer.Option("--warmup/--no-warmup")] = True,
+    details: Annotated[bool, typer.Option("--details/--no-details")] = True,
+    output: Annotated[Path | None, typer.Option("--output")] = None,
+) -> None:
+    """Interleave two retrievers on each query and explain per-query changes."""
+    runtime = build_runtime()
+    retrievers = build_ablation_retrievers(
+        runtime.storage,
+        runtime.embedder,
+        vector_index=runtime.vector_index,
+        max_chunks_per_file=runtime.settings.retrieval_max_chunks_per_file,
+    )
+    if baseline == candidate:
+        raise typer.BadParameter("Baseline and candidate must be different")
+    for name in (baseline, candidate):
+        if name not in retrievers:
+            raise typer.BadParameter(
+                f"Unknown retriever {name!r}; choose from {', '.join(retrievers)}"
+            )
+    result = benchmark_paired(
+        retrievers[baseline],
+        retrievers[candidate],
+        repository,
+        dataset,
+        baseline_name=baseline,
+        candidate_name=candidate,
+        top_k=top_k,
+        split=split,
+        repeats=repeats,
+        warmup=warmup,
+    )
+    _emit_json(result.to_dict(include_cases=details), output)
+
+
+@app.command("prepare-review")
+def prepare_review_command(
+    dataset: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    output: Annotated[Path, typer.Option("--output")],
+    split: Annotated[str | None, typer.Option("--split")] = None,
+) -> None:
+    """Export weak labels as pending cases for explicit human review."""
+    _emit_json(prepare_review(dataset, output, split=split), None)
+
+
+@app.command("finalize-review")
+def finalize_review_command(
+    review: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    output: Annotated[Path, typer.Option("--output")],
+) -> None:
+    """Create an evaluation JSONL from accepted, explicitly labeled cases."""
+    _emit_json(finalize_review(review, output), None)
 
 
 @app.command("benchmark-query-rewrite")

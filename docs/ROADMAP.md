@@ -37,6 +37,8 @@
 - [x] Reproducible 1,200-file large-repository benchmark with BGE-M3 and local Qwen
 - [ ] Reviewed large-repository benchmark with Recall@K, MRR, nDCG and latency
 - [x] Automatic failure taxonomy and JSON/Markdown aggregate report
+- [x] Interleaved paired retrieval benchmark with per-query regressions and latency deltas
+- [x] Pending/accepted human-label review workflow for weak-label datasets
 - [ ] Interactive trace viewer
 
 ## v0.4 - Agent/RAG application

@@ -5,7 +5,7 @@ import math
 import statistics
 import time
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -111,6 +111,63 @@ class AblationResult:
                 for name, result in self.variants.items()
             },
             "deltas_vs_baseline": self.deltas_vs_baseline,
+        }
+
+
+@dataclass(slots=True, frozen=True)
+class PairedCaseResult:
+    case_id: str
+    query: str
+    relevant_labels: tuple[str, ...]
+    outcome: str
+    recall_delta: float
+    latency_delta_ms: float
+    baseline_latency_samples_ms: tuple[float, ...]
+    candidate_latency_samples_ms: tuple[float, ...]
+    baseline: QueryResult
+    candidate: QueryResult
+    baseline_missed_labels: tuple[str, ...]
+    candidate_missed_labels: tuple[str, ...]
+
+
+@dataclass(slots=True, frozen=True)
+class PairedBenchmarkResult:
+    repository: str
+    dataset: str
+    split: str | None
+    top_k: int
+    repeats: int
+    warmup: bool
+    baseline_name: str
+    candidate_name: str
+    baseline: EvaluationResult
+    candidate: EvaluationResult
+    recall_delta: float
+    ndcg_delta: float
+    latency_delta_mean_ms: float
+    latency_delta_median_ms: float
+    outcomes: dict[str, int]
+    cases: tuple[PairedCaseResult, ...]
+
+    def to_dict(self, *, include_cases: bool = True) -> dict[str, object]:
+        return {
+            "repository": self.repository,
+            "dataset": self.dataset,
+            "split": self.split,
+            "top_k": self.top_k,
+            "repeats": self.repeats,
+            "warmup": self.warmup,
+            "order": "alternating baseline/candidate by case and repeat",
+            "baseline_name": self.baseline_name,
+            "candidate_name": self.candidate_name,
+            "baseline": self.baseline.to_dict(include_cases=False),
+            "candidate": self.candidate.to_dict(include_cases=False),
+            "recall_delta": self.recall_delta,
+            "ndcg_delta": self.ndcg_delta,
+            "latency_delta_mean_ms": self.latency_delta_mean_ms,
+            "latency_delta_median_ms": self.latency_delta_median_ms,
+            "outcomes": self.outcomes,
+            **({"cases": [asdict(case) for case in self.cases]} if include_cases else {}),
         }
 
 
@@ -232,6 +289,12 @@ def evaluate_cases(
             _score_query(case, results, top_k=top_k, latency_ms=latency_ms)
         )
 
+    return _aggregate_query_results(query_results, top_k=top_k)
+
+
+def _aggregate_query_results(
+    query_results: list[QueryResult], *, top_k: int
+) -> EvaluationResult:
     count = len(query_results)
     latencies = [result.latency_ms for result in query_results]
     hits = sum(result.hit for result in query_results)
@@ -259,6 +322,123 @@ def evaluate_cases(
         latency_p50_ms=_percentile(latencies, 0.50),
         latency_p95_ms=_percentile(latencies, 0.95),
         cases=tuple(query_results),
+    )
+
+
+def benchmark_paired(
+    baseline: Retriever,
+    candidate: Retriever,
+    repository: Path,
+    dataset_path: Path,
+    *,
+    baseline_name: str,
+    candidate_name: str,
+    top_k: int,
+    split: str | None = None,
+    repeats: int = 2,
+    warmup: bool = True,
+) -> PairedBenchmarkResult:
+    if top_k < 1 or repeats < 1:
+        raise ValueError("Top-K and repeats must be positive")
+    if baseline_name == candidate_name:
+        raise ValueError("Baseline and candidate must be different")
+    cases = load_cases(dataset_path, split=split)
+    if not cases:
+        raise ValueError("Dataset contains no evaluation cases")
+
+    retrievers = {baseline_name: baseline, candidate_name: candidate}
+    samples: dict[str, list[list[QueryResult]]] = {
+        name: [[] for _ in cases] for name in retrievers
+    }
+    if warmup:
+        for retriever in retrievers.values():
+            retriever.search(repository, cases[0].query, top_k=top_k)
+
+    for repeat in range(repeats):
+        for index, case in enumerate(cases):
+            order = (
+                (baseline_name, candidate_name)
+                if (index + repeat) % 2 == 0
+                else (candidate_name, baseline_name)
+            )
+            for name in order:
+                started = time.perf_counter()
+                hits = retrievers[name].search(repository, case.query, top_k=top_k)
+                latency_ms = (time.perf_counter() - started) * 1000
+                samples[name][index].append(
+                    _score_query(case, hits, top_k=top_k, latency_ms=latency_ms)
+                )
+
+    summarized: dict[str, list[QueryResult]] = {
+        name: [
+            replace(runs[0], latency_ms=statistics.median(run.latency_ms for run in runs))
+            for runs in per_case
+        ]
+        for name, per_case in samples.items()
+    }
+    baseline_result = _aggregate_query_results(summarized[baseline_name], top_k=top_k)
+    candidate_result = _aggregate_query_results(summarized[candidate_name], top_k=top_k)
+    paired_cases: list[PairedCaseResult] = []
+    outcomes = {
+        "new_hit": 0,
+        "lost_hit": 0,
+        "better_recall": 0,
+        "worse_recall": 0,
+        "unchanged": 0,
+    }
+    for index, (case, first, second) in enumerate(
+        zip(cases, baseline_result.cases, candidate_result.cases, strict=True)
+    ):
+        recall_delta = second.recall_at_k - first.recall_at_k
+        if second.hit and not first.hit:
+            outcome = "new_hit"
+        elif first.hit and not second.hit:
+            outcome = "lost_hit"
+        elif recall_delta > 0:
+            outcome = "better_recall"
+        elif recall_delta < 0:
+            outcome = "worse_recall"
+        else:
+            outcome = "unchanged"
+        outcomes[outcome] += 1
+        paired_cases.append(
+            PairedCaseResult(
+                case_id=case.case_id,
+                query=case.query,
+                relevant_labels=tuple(sorted(case.labels)),
+                outcome=outcome,
+                recall_delta=recall_delta,
+                latency_delta_ms=second.latency_ms - first.latency_ms,
+                baseline_latency_samples_ms=tuple(
+                    run.latency_ms for run in samples[baseline_name][index]
+                ),
+                candidate_latency_samples_ms=tuple(
+                    run.latency_ms for run in samples[candidate_name][index]
+                ),
+                baseline=first,
+                candidate=second,
+                baseline_missed_labels=tuple(sorted(case.labels - set(first.matched_labels))),
+                candidate_missed_labels=tuple(sorted(case.labels - set(second.matched_labels))),
+            )
+        )
+    latency_deltas = [case.latency_delta_ms for case in paired_cases]
+    return PairedBenchmarkResult(
+        repository=str(repository.resolve()),
+        dataset=str(dataset_path.resolve()),
+        split=split,
+        top_k=top_k,
+        repeats=repeats,
+        warmup=warmup,
+        baseline_name=baseline_name,
+        candidate_name=candidate_name,
+        baseline=baseline_result,
+        candidate=candidate_result,
+        recall_delta=candidate_result.recall_at_k - baseline_result.recall_at_k,
+        ndcg_delta=candidate_result.ndcg_at_k - baseline_result.ndcg_at_k,
+        latency_delta_mean_ms=statistics.fmean(latency_deltas),
+        latency_delta_median_ms=statistics.median(latency_deltas),
+        outcomes=outcomes,
+        cases=tuple(paired_cases),
     )
 
 

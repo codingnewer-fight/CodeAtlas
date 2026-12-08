@@ -26,6 +26,35 @@ Paths are repository-relative and use `/`. A retrieved chunk is relevant when it
 
 Use `--details` to retain per-query retrieved citations and matched labels for failure analysis.
 
+## Paired comparisons and label review
+
+The general ablation command runs one full variant after another. For a closer latency comparison, interleave two variants on each query, alternate their order, and repeat each query after an unmeasured warmup:
+
+```powershell
+codeatlas benchmark-paired datasets\git-history.jsonl --repo D:\repo `
+  --split validation --baseline hybrid_diverse `
+  --candidate hybrid_graph_diverse --repeats 2 `
+  --output reports\paired-validation.json
+```
+
+The report includes aggregate metrics, paired mean/median latency differences, and each query's outcome (`new_hit`, `lost_hit`, `better_recall`, `worse_recall`, `unchanged`). With `--details` (the default), each query also retains the original labels, missed labels, citations and latency. Per-case latency is the median of its repeated runs. These measurements still depend on local model load; repeat them under controlled conditions before claiming a small speedup.
+
+Git-history labels are suggestions for review, not audited ground truth. Export a review queue from a selected split:
+
+```powershell
+codeatlas prepare-review datasets\git-history.jsonl --split validation `
+  --output datasets\review-validation.pending.jsonl
+```
+
+For every row, inspect the question and source code. Set `decision` to `accept` or `reject`; for accepted rows, fill `relevant_files` and/or `relevant_symbols` with the checked labels. The suggested labels remain in separate fields and are never copied automatically. Once every row has a decision:
+
+```powershell
+codeatlas finalize-review datasets\review-validation.pending.jsonl `
+  --output datasets\review-validation.jsonl
+```
+
+The final file uses the normal evaluation format and marks rows `reviewed: true`. Both commands refuse to overwrite an existing output, protecting manual edits. The tool validates review decisions and file paths but cannot verify whether a human actually inspected the code. Keep a new test split untouched while developing retrieval changes.
+
 ## Commands
 
 ```powershell

@@ -5,6 +5,7 @@ import pytest
 from codeatlas.evaluation import (
     EvaluationCase,
     benchmark_ablation,
+    benchmark_paired,
     compare_retrievers,
     evaluate_cases,
     load_cases,
@@ -136,4 +137,75 @@ def test_ablation_reports_metric_deltas_from_bm25(tmp_path: Path) -> None:
     assert result.variants["hybrid_graph"].hit_rate_at_k == 1.0
     assert result.deltas_vs_baseline["hybrid_graph"]["recall_at_k"] == 1.0
     assert result.split == "test"
+
+
+def test_paired_benchmark_alternates_order_and_explains_failures(tmp_path: Path) -> None:
+    dataset = tmp_path / "evaluation.jsonl"
+    dataset.write_text(
+        '{"id":"1","query":"q1","relevant_files":["a.py"],"split":"validation"}\n'
+        '{"id":"2","query":"q2","relevant_files":["b.py"],"split":"validation"}\n'
+        '{"id":"3","query":"q3","relevant_files":["c.py","d.py"],"split":"validation"}\n',
+        encoding="utf-8",
+    )
+    calls: list[tuple[str, str]] = []
+
+    class RecordingRetriever(FakeRetriever):
+        def __init__(self, name: str, results: dict[str, list[SearchHit]]) -> None:
+            super().__init__(results)
+            self.name = name
+
+        def search(self, repository: Path, query: str, *, top_k: int) -> list[SearchHit]:
+            calls.append((self.name, query))
+            return super().search(repository, query, top_k=top_k)
+
+    baseline = RecordingRetriever(
+        "baseline",
+        {
+            "q1": [hit("x", "x.py", "noise")],
+            "q2": [hit("b", "b.py", "B.run")],
+            "q3": [hit("c", "c.py", "C.run")],
+        },
+    )
+    candidate = RecordingRetriever(
+        "candidate",
+        {
+            "q1": [hit("a", "a.py", "A.run")],
+            "q2": [hit("x", "x.py", "noise")],
+            "q3": [hit("c", "c.py", "C.run"), hit("d", "d.py", "D.run")],
+        },
+    )
+
+    result = benchmark_paired(
+        baseline,
+        candidate,
+        tmp_path,
+        dataset,
+        baseline_name="baseline",
+        candidate_name="candidate",
+        top_k=2,
+        split="validation",
+        repeats=2,
+    )
+
+    assert calls == [
+        ("baseline", "q1"), ("candidate", "q1"),  # warmup
+        ("baseline", "q1"), ("candidate", "q1"),
+        ("candidate", "q2"), ("baseline", "q2"),
+        ("baseline", "q3"), ("candidate", "q3"),
+        ("candidate", "q1"), ("baseline", "q1"),
+        ("baseline", "q2"), ("candidate", "q2"),
+        ("candidate", "q3"), ("baseline", "q3"),
+    ]
+    assert result.outcomes == {
+        "new_hit": 1,
+        "lost_hit": 1,
+        "better_recall": 1,
+        "worse_recall": 0,
+        "unchanged": 0,
+    }
+    assert result.recall_delta == pytest.approx(1 / 6)
+    assert result.cases[0].baseline_missed_labels == ("file:a.py",)
+    assert result.cases[2].candidate_missed_labels == ()
+    assert len(result.cases[0].baseline_latency_samples_ms) == 2
+    assert "cases" not in result.to_dict(include_cases=False)
 
