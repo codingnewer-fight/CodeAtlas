@@ -110,6 +110,13 @@ codeatlas ask "用户登录失败时系统会如何重试？" --repo "D:\path\to
 codeatlas serve --host 127.0.0.1 --port 8000
 ```
 
+在 Windows 上也可以用 `powershell.exe -NoProfile -File scripts/Start-CodeAtlas.ps1`
+启动本地工作台。启动器会使用本机 Ollama，预设 BGE-M3 检索和 Qwen 7B 问答，并打开浏览器。
+可以用 `-NoBrowser` 只启动服务，用 `-Stop` 停止该启动器开启的服务。
+`.codeatlas/local-launch.json` 可选设置 `python`、`state`、`ollama`、
+`models`、`webPort` 和 `ollamaPort`。Python 默认为项目的 `.venv`，
+工作台索引默认为 `.codeatlas/local-workspace`。
+
 启动后访问 [http://127.0.0.1:8000](http://127.0.0.1:8000) 打开本地工作台。页面提供：
 
 - 本地仓库注册、列表和规模统计
