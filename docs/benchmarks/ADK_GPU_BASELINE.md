@@ -57,3 +57,61 @@ codeatlas profile-search <question> --repo <repo> --variant navigation_and_calls
 
 For the backend comparison on independently built indexes, use the
 [CUDA comparison guide](../../integrations/bge_m3/README.md).
+
+## Loopback HTTP connection reuse
+
+A second paired run used the same `navigation_and_calls` retriever, index, Ollama
+server and model on both sides. The legacy call used `httpx.post` per request.
+The candidate used CodeAtlas's shared loopback HTTP client. Retrievers had no
+query embedding cache and Qwen was idle.
+
+| Group | Questions | Recall@10, both sides | Mean latency, fresh to pooled | P95, fresh to pooled |
+| --- | ---: | ---: | ---: | ---: |
+| All | 18 | 75.0% | 1,059 → 150 ms | 1,661 → 252 ms |
+| Call relationship | 6 | 58.3% | 1,576 → 222 ms | 1,610 → 252 ms |
+| Architecture | 6 | 66.7% | 1,589 → 215 ms | 1,671 → 262 ms |
+| Navigation | 6 | 100.0% | 11 → 12 ms | 13 → 14 ms |
+
+No question changed its recall or Hit@10 outcome. MRR stayed at 0.478. The speedup
+comes from the local HTTP client change under this run's environment. Model weights,
+retrieval, and chunking were identical. This measures retrieval, excluding generation.
+
+To reproduce the paired comparison in the updated checkout, configure the pinned
+Ollama index as above. Run the following in the CodeAtlas Python environment with
+two existing paths substituted. The wrapper restores the previous transport for
+the duration of each baseline request.
+
+```python
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+
+from codeatlas.evaluation import benchmark_paired
+from codeatlas.retrieval import build_ablation_retrievers
+from codeatlas.runtime import build_runtime
+
+runtime = build_runtime()
+retriever = build_ablation_retrievers(
+    runtime.storage, runtime.embedder, vector_index=runtime.vector_index,
+    max_chunks_per_file=2,
+)["navigation_and_calls"]
+
+
+class FreshClient:
+    def search_with_route(self, *args, **kwargs):
+        with patch("codeatlas.embeddings._post_embedding", httpx.post):
+            return retriever.search_with_route(*args, **kwargs)
+
+    def search(self, *args, **kwargs):
+        return self.search_with_route(*args, **kwargs)[1]
+
+
+report = benchmark_paired(
+    FreshClient(), retriever, Path("<repo>"),
+    Path("examples/evaluation/adk-navigation-v016.jsonl"),
+    baseline_name="fresh_http_client", candidate_name="pooled_http_client",
+    top_k=10, split="test", repeats=2,
+)
+print(report.to_dict(include_cases=False))
+```

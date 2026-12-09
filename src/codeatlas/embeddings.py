@@ -1,15 +1,40 @@
 from __future__ import annotations
 
+import atexit
 import hashlib
 import math
 from collections import Counter
 from collections.abc import Sequence
+from http.cookiejar import CookieJar, DefaultCookiePolicy
+from threading import Lock
 from typing import Protocol
+from urllib.parse import urlsplit
 
 import httpx
 
 from codeatlas.settings import Settings
 from codeatlas.text import code_tokens
+
+_loopback_client: httpx.Client | None = None
+_loopback_lock = Lock()
+
+
+def _post_embedding(url: str, **kwargs: object) -> httpx.Response:
+    if urlsplit(url).hostname not in {"127.0.0.1", "::1", "localhost"}:
+        return httpx.post(url, **kwargs)
+
+    # Web handlers build their own runtime. Local requests share a process-owned
+    # pool so repeated HTTP calls also reuse connections across those runtimes.
+    global _loopback_client
+    with _loopback_lock:
+        if _loopback_client is None:
+            _loopback_client = httpx.Client(
+                trust_env=False,
+                cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=())),
+            )
+            atexit.register(_loopback_client.close)
+        client = _loopback_client
+    return client.post(url, **kwargs)
 
 
 class Embedder(Protocol):
@@ -63,7 +88,7 @@ class OpenAICompatibleEmbedder:
     def embed(self, texts: Sequence[str]) -> list[tuple[float, ...]]:
         if not texts:
             return []
-        response = httpx.post(
+        response = _post_embedding(
             f"{self.base_url}/embeddings",
             headers={"Authorization": f"Bearer {self.api_key}"},
             json={"model": self.model, "input": list(texts)},
@@ -90,7 +115,7 @@ class OllamaEmbedder:
         if not texts:
             return []
         try:
-            response = httpx.post(
+            response = _post_embedding(
                 f"{self.base_url}/api/embed",
                 json={"model": self.model, "input": list(texts)},
                 timeout=300,

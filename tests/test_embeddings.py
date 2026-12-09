@@ -5,7 +5,13 @@ import math
 import httpx
 import pytest
 
-from codeatlas.embeddings import HashingEmbedder, OllamaEmbedder, build_embedder
+from codeatlas import embeddings
+from codeatlas.embeddings import (
+    HashingEmbedder,
+    OllamaEmbedder,
+    OpenAICompatibleEmbedder,
+    build_embedder,
+)
 from codeatlas.settings import Settings
 
 
@@ -20,7 +26,7 @@ def test_ollama_embedder_uses_native_batch_endpoint(monkeypatch: pytest.MonkeyPa
             request=httpx.Request("POST", url),
         )
 
-    monkeypatch.setattr(httpx, "post", fake_post)
+    monkeypatch.setattr(embeddings, "_post_embedding", fake_post)
     embedder = OllamaEmbedder(base_url="http://localhost:11434/", model="bge-m3")
 
     vectors = embedder.embed(["登录认证", "refresh token"])
@@ -42,7 +48,7 @@ def test_ollama_embedder_validates_response_count(monkeypatch: pytest.MonkeyPatc
             request=httpx.Request("POST", url),
         )
 
-    monkeypatch.setattr(httpx, "post", fake_post)
+    monkeypatch.setattr(embeddings, "_post_embedding", fake_post)
     embedder = OllamaEmbedder(base_url="http://localhost:11434", model="bge-m3")
 
     with pytest.raises(RuntimeError, match="expected 2 vectors"):
@@ -53,11 +59,40 @@ def test_ollama_embedder_reports_connection_remedy(monkeypatch: pytest.MonkeyPat
     def fake_post(url: str, **_: object) -> httpx.Response:
         raise httpx.ConnectError("offline", request=httpx.Request("POST", url))
 
-    monkeypatch.setattr(httpx, "post", fake_post)
+    monkeypatch.setattr(embeddings, "_post_embedding", fake_post)
     embedder = OllamaEmbedder(base_url="http://localhost:11434", model="bge-m3")
 
     with pytest.raises(RuntimeError, match=r"ollama pull bge-m3"):
         embedder.embed(["hello"])
+
+
+def test_loopback_embedders_reuse_the_http_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    requests = []
+    client_options = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path == "/api/embed":
+            return httpx.Response(200, json={"embeddings": [[3, 4]]})
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [3, 4]}]})
+
+    client_class = httpx.Client
+
+    def make_client(**kwargs):
+        client_options.append(kwargs)
+        return client_class(transport=httpx.MockTransport(respond), **kwargs)
+
+    monkeypatch.setattr(embeddings, "_loopback_client", None)
+    monkeypatch.setattr(httpx, "Client", make_client)
+    ollama = OllamaEmbedder(base_url="http://localhost:11434", model="bge-m3")
+    cuda = OpenAICompatibleEmbedder(
+        base_url="http://127.0.0.1:8765/v1", api_key="local", model="bge-m3"
+    )
+    assert ollama.embed(["one"]) == cuda.embed(["two"]) == [(0.6, 0.8)]
+    assert len(client_options) == 1
+    assert client_options[0]["trust_env"] is False
+    assert "Authorization" not in requests[0].headers
+    assert requests[1].headers["Authorization"] == "Bearer local"
 
 
 def test_ollama_profile_has_local_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
