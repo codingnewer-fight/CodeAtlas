@@ -33,6 +33,7 @@ def trace_answer_audit(
     top_k: int,
     repository_commit: str,
     progress: Callable[[str], None] | None = None,
+    candidate_answerer: RepositoryAnswerer | None = None,
 ) -> dict[str, object]:
     if not cases or not all(case.case_id and case.relevant_locations for case in cases):
         raise ValueError("Answer audit requires named cases with source-line labels")
@@ -46,13 +47,24 @@ def trace_answer_audit(
     rows = []
     for index, case in enumerate(cases):
         pair = (baseline, candidate) if index % 2 == 0 else (candidate, baseline)
+        shared_hits = None
         for name, retriever in pair:
+            active_answerer = (
+                candidate_answerer
+                if (name == candidate[0] and candidate_answerer is not None)
+                else answerer
+            )
             if progress:
                 progress(f"{index + 1}/{len(cases)} {case.case_id} / {name}")
             started = perf_counter()
-            hits = retriever.search(repository, case.query, top_k=top_k)
-            retrieval_ms = (perf_counter() - started) * 1000
-            context_hits = answerer.context_hits(hits)
+            if shared_hits is None:
+                hits = retriever.search(repository, case.query, top_k=top_k)
+                retrieval_ms = (perf_counter() - started) * 1000
+                if baseline[1] is candidate[1]:
+                    shared_hits = (hits, retrieval_ms)
+            else:
+                hits, retrieval_ms = shared_hits
+            context_hits = active_answerer.select_context(case.query, hits)
             context = [
                 {"citation": hit.chunk.citation, "content_sha256": _digest(hit.chunk.content)}
                 for hit in context_hits
@@ -61,7 +73,7 @@ def trace_answer_audit(
             retrieved_labels = _coverage(case, hits)
             started = perf_counter()
             try:
-                answer = answerer.answer_from_hits(case.query, hits)
+                answer = active_answerer.answer_from_hits(case.query, hits)
                 answer_error = None
             except ChatProviderError as error:
                 answer = None
@@ -112,6 +124,13 @@ def trace_answer_audit(
             "chat_max_tokens": settings.chat_max_tokens,
             "answer_prompt_style": settings.answer_prompt_style,
             "top_k": top_k,
+            "focus_call_sites": {
+                baseline[0]: getattr(settings, "focus_call_sites", False),
+                candidate[0]: getattr(
+                    (candidate_answerer or answerer).settings, "focus_call_sites", False
+                ),
+            },
+            "shared_retrieval": baseline[1] is candidate[1],
         },
         "cases": rows,
     }

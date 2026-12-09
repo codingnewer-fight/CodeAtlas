@@ -24,7 +24,7 @@ CodeAtlas 的目标不是把代码简单切块后丢进向量库，而是建立�
 - 仓库管理、后台索引、流式聊天和源码预览一体化 Web 工作台
 - CLI、FastAPI 与离线评测共用同一检索内核
 
-当前已完成 `v0.19` 应用与评测闭环：索引、检索、代码图谱、查询分解、问答和评测共用同一存储与运行时；复杂问题可以由本地 Qwen 拆成互补检索查询，再通过批量 BGE-M3 embedding 和第二层 RRF 合并证据。Web 工作台可以管理本地仓库、观察索引进度、进行多轮流式问答，并从回答引用打开带行号的源码证据。CodeAtlas 还可以作为 RepoProbe Agent 运行，将检索、引用校验和 Checklist 答案评分拆成独立指标，并对长时间批量实验进行逐题 checkpoint、失败重试和断点续跑。
+当前已完成 `v0.20` 应用与评测闭环：索引、检索、代码图谱、查询分解、问答和评测共用同一存储与运行时；复杂问题可以由本地 Qwen 拆成互补检索查询，再通过批量 BGE-M3 embedding 和第二层 RRF 合并证据。Web 工作台可以管理本地仓库、观察索引进度、进行多轮流式问答，并从回答引用打开带行号的源码证据。CodeAtlas 还可以作为 RepoProbe Agent 运行，将检索、引用校验和 Checklist 答案评分拆成独立指标，并对长时间批量实验进行逐题 checkpoint、失败重试和断点续跑。
 
 ## 1. 快速开始
 
@@ -287,6 +287,8 @@ RepoProbe 一键基准的工作区结构、固定 commit 策略和结果解读�
 可选变体 `call_sites` 在短问题明确指出调用方、候选也命中该符号时，按图谱里的调用行补回证据。运行时可用 `CODEATLAS_SCOPED_CALLS_ENABLED=true` 打开。复现方式与定向扩展的结果见 [v0.18 调用点扩展实验](docs/benchmarks/CALL_SITES_V018.md)。
 
 `trace-answer-audit`、`prepare-answer-review` 和 `summarize-answer-audit` 用于对照两组最终回答。报告同时记录检索命中的标注、进入上下文的标注、引用校验与逐题复核结论。数据、审核规则和复现命令见 [v0.19 答案证据审核](docs/benchmarks/ANSWER_EVIDENCE_V019.md)。
+
+设置 `CODEATLAS_SCOPED_CALLS_ENABLED=true` 和 `CODEATLAS_FOCUS_CALL_SITES=true`，可对明确询问单个调用点的问题实验性缩小上下文。相关方法、样本与结果见 [v0.20 调用点问答](docs/benchmarks/CALL_ANSWER_FOCUS_V020.md)。
 
 ## 4. 开发与验证
 

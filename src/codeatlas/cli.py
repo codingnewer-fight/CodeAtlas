@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 from collections import Counter
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Annotated
 
@@ -16,6 +16,7 @@ from codeatlas.answer_audit import (
     trace_answer_audit,
 )
 from codeatlas.answer_comparison import compare_answer_runs, compare_answer_traces
+from codeatlas.answering import RepositoryAnswerer
 from codeatlas.candidate_diagnostics import diagnose_candidates
 from codeatlas.evaluation import (
     benchmark_ablation,
@@ -595,6 +596,9 @@ def trace_answer_audit_command(
     baseline: Annotated[str, typer.Option("--baseline")] = "call_source",
     candidate: Annotated[str, typer.Option("--candidate")] = "call_sites",
     top_k: Annotated[int, typer.Option(min=1, max=20)] = 10,
+    candidate_focus_call_sites: Annotated[
+        bool, typer.Option("--candidate-focus-call-sites")
+    ] = False,
 ) -> None:
     """Trace paired answers and the exact code evidence presented to the model."""
     try:
@@ -617,16 +621,28 @@ def trace_answer_audit_command(
     )
     if baseline not in variants or candidate not in variants:
         raise typer.BadParameter(f"Choose variants from {', '.join(variants)}")
+    base_answerer = runtime.answerer
+    focus_answerer = None
+    candidate_label = candidate
+    if candidate_focus_call_sites:
+        base_answerer = RepositoryAnswerer(
+            variants[baseline], replace(runtime.settings, focus_call_sites=False)
+        )
+        focus_answerer = RepositoryAnswerer(
+            variants[candidate], replace(runtime.settings, focus_call_sites=True)
+        )
+        candidate_label = f"{candidate}_focused"
     try:
         report = trace_answer_audit(
-            runtime.answerer,
+            base_answerer,
             repository,
             load_cases(dataset),
             (baseline, variants[baseline]),
-            (candidate, variants[candidate]),
+            (candidate_label, variants[candidate]),
             top_k=top_k,
             repository_commit=commit,
             progress=lambda message: typer.echo(message, err=True),
+            candidate_answerer=focus_answerer,
         )
     except ValueError as error:
         raise typer.BadParameter(str(error)) from error

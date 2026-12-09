@@ -38,6 +38,7 @@ class SearchHit:
     lexical_rank: int | None = None
     vector_rank: int | None = None
     graph_rank: int | None = None
+    scoped_call_rank: int | None = None
 
 
 @dataclass(slots=True, frozen=True)

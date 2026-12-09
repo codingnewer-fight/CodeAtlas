@@ -53,6 +53,12 @@ of guessing. Explain behavior, data flow and failure cases precisely. Do not inv
 symbols or APIs. Conversation history may resolve references such as 'it' or 'that function',
 but it is not evidence; only the current repository excerpts are evidence."""
 
+_ONE_CALL_QUESTION = re.compile(
+    r"^where (?:does|do) [`]?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*[`]? "
+    r"(?:call|invoke)\b[^?\n]+\??$",
+    re.IGNORECASE,
+)
+_MULTIPLE_REQUESTS = re.compile(r"\b(?:and|or|then|also)\b|[;；]", re.IGNORECASE)
 _SINGLE_CITATION = re.compile(r"(?<!\[)\[([^\[\]\n]+:\d+-\d+)\](?!\])")
 
 
@@ -113,7 +119,7 @@ class RepositoryAnswerer:
     ) -> AnswerResult:
         if not hits:
             return self._guard_answer("", hits, forced_reason="no_evidence")
-        context_hits = self.context_hits(hits)
+        context_hits = self.select_context(question, hits)
         self._validate_provider()
         messages = self._messages(question, context_hits, self._history(history))
         try:
@@ -143,7 +149,7 @@ class RepositoryAnswerer:
         *,
         history: Sequence[ConversationTurn] = (),
     ) -> Iterator[AnswerStreamEvent]:
-        context_hits = self.context_hits(hits)
+        context_hits = self.select_context(question, hits)
         evidence = [hit.chunk.citation for hit in context_hits]
         yield AnswerStreamEvent("evidence", {"citations": evidence})
         if not hits:
@@ -258,13 +264,20 @@ class RepositoryAnswerer:
                 "Answer only the current question. Cite every code claim with the exact "
                 "[[path:start-end]] marker shown above."
             )
+        focused = self._uses_focused_context(question, hits)
+        if focused:
+            instruction += (
+                " Identify the caller method and the direct call visible in the excerpt."
+                " Keep the response to the call site. If the requested call is unclear,"
+                " state what is missing instead of substituting a different method."
+            )
         messages = [{"role": "system", "content": SYSTEM_PROMPT}]
         messages.extend({"role": turn.role, "content": turn.content} for turn in history)
         messages.append(
             {
                 "role": "user",
                 "content": (
-                    f"Current repository excerpts:\n{self._context(hits)}\n\n"
+                    f"Current repository excerpts:\n{self._context(hits, show_symbols=focused)}\n\n"
                     f"Current question:\n{question}\n\n"
                     f"{instruction}"
                 ),
@@ -317,6 +330,23 @@ class RepositoryAnswerer:
             ),
         }
 
+    def select_context(self, question: str, hits: Sequence[SearchHit]) -> list[SearchHit]:
+        if self._uses_focused_context(question, hits):
+            scoped = [hit for hit in hits if hit.scoped_call_rank is not None]
+            scoped.sort(key=lambda hit: hit.scoped_call_rank)
+            return self.context_hits(scoped[:3])
+        return self.context_hits(hits)
+
+    def _uses_focused_context(self, question: str, hits: Sequence[SearchHit]) -> bool:
+        question = question.strip()
+        return (
+            getattr(self.settings, "focus_call_sites", False)
+            and len(question) <= 240
+            and bool(_ONE_CALL_QUESTION.fullmatch(question))
+            and not _MULTIPLE_REQUESTS.search(question)
+            and any(hit.scoped_call_rank == 1 for hit in hits)
+        )
+
     @staticmethod
     def context_hits(hits: Sequence[SearchHit], *, max_chars: int = 40_000) -> list[SearchHit]:
         selected: list[SearchHit] = []
@@ -331,5 +361,9 @@ class RepositoryAnswerer:
         return selected
 
     @staticmethod
-    def _context(hits: Sequence[SearchHit]) -> str:
-        return "\n".join(f"[[{hit.chunk.citation}]]\n{hit.chunk.content}\n" for hit in hits)
+    def _context(hits: Sequence[SearchHit], *, show_symbols: bool = False) -> str:
+        excerpts = []
+        for hit in hits:
+            symbol = f"Indexed symbol: {hit.chunk.symbol}\n" if show_symbols else ""
+            excerpts.append(f"[[{hit.chunk.citation}]]\n{symbol}{hit.chunk.content}\n")
+        return "\n".join(excerpts)

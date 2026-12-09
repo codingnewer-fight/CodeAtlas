@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -96,3 +97,65 @@ def test_answer_audit_separates_retrieval_context_and_review(tmp_path: Path, mon
     second["answer"] = "a different answer"
     with pytest.raises(ValueError, match="Invalid or duplicate trace"):
         summarize_answer_audit(trace, review)
+
+
+def test_focused_answer_audit_shares_retrieval_and_limits_scope(tmp_path, monkeypatch) -> None:
+    target = replace(_hit("caller.py", 5), scoped_call_rank=1)
+    distractor = _hit("wrong_caller.py", 20)
+    calls = []
+
+    class CountingRetriever(FixedRetriever):
+        def search(self, repository, query, *, top_k):
+            calls.append(query)
+            return super().search(repository, query, top_k=top_k)
+
+    retriever = CountingRetriever([distractor, target])
+    settings = SimpleNamespace(
+        chat_provider="ollama",
+        embedding_provider="ollama",
+        embedding_model="bge-m3",
+        vector_backend="usearch",
+        retrieval_max_chunks_per_file=2,
+        chat_model="review-model",
+        chat_temperature=0.0,
+        chat_max_tokens=128,
+        answer_prompt_style="baseline",
+    )
+    base = RepositoryAnswerer(retriever, settings)
+    focused = RepositoryAnswerer(
+        retriever, SimpleNamespace(**vars(settings), focus_call_sites=True)
+    )
+
+    def fake_answer(self, question, hits):
+        context = self.select_context(question, hits)
+        return self._guard_answer(f"See [[{context[0].chunk.citation}]].", context)
+
+    monkeypatch.setattr(RepositoryAnswerer, "answer_from_hits", fake_answer)
+    question = "Where does Runner call get_session?"
+    multi_hop = "Where does Runner call get_session and how does the service implement it?"
+    assert focused.select_context(multi_hop, [distractor, target]) == [distractor, target]
+    assert focused.select_context(question, [distractor]) == [distractor]
+    trace = trace_answer_audit(
+        base,
+        tmp_path,
+        [
+            EvaluationCase(
+                question,
+                case_id="q",
+                commit="head",
+                relevant_locations=(("caller.py", 5),),
+            )
+        ],
+        ("control", retriever),
+        ("focused", retriever),
+        top_k=10,
+        repository_commit="head",
+        candidate_answerer=focused,
+    )
+    first, second = trace["cases"]
+    assert calls == [question]
+    assert first["retrieved_citations"] == second["retrieved_citations"]
+    assert [item["citation"] for item in second["context"]] == [target.chunk.citation]
+    prompt = focused._messages(question, [target], ())[1]["content"]
+    assert "Indexed symbol: get_session" in prompt
+    assert "wrong_caller.py" not in prompt

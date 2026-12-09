@@ -222,6 +222,7 @@ class HybridRetriever:
                 scores[chunk_id] *= runtime_weight(chunks[chunk_id].relative_path)
 
         call_sites: list[CodeChunk] = []
+        scoped_call_ranks: dict[str, int] = {}
         if self.enable_scoped_calls:
             started = perf_counter()
             seeds = sorted(scores, key=scores.__getitem__, reverse=True)[:12]
@@ -234,6 +235,7 @@ class HybridRetriever:
                     # Call-line matches in an identified caller are stronger than a name match.
                     scores[chunk.id] += 1.75 / (self.rrf_k + rank)
                     graph_ranks.setdefault(chunk.id, rank)
+                    scoped_call_ranks[chunk.id] = rank
                 if profile is not None:
                     elapsed = (perf_counter() - started) * 1000
                     profile["call_sites_ms"] = elapsed
@@ -274,6 +276,7 @@ class HybridRetriever:
                 lexical_rank=lexical_ranks.get(chunk_id),
                 vector_rank=vector_ranks.get(chunk_id),
                 graph_rank=graph_ranks.get(chunk_id),
+                scoped_call_rank=scoped_call_ranks.get(chunk_id),
             )
             for chunk_id in ranked
         ]

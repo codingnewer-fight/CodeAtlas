@@ -217,8 +217,10 @@ def _question_trace(
     answer_latency_ms: float | None,
     answer_attempts: int = 0,
     answer_error: str | None = None,
+    context_hits: list[SearchHit] | None = None,
 ) -> QuestionTrace:
-    context_hits = RepositoryAnswerer.context_hits(hits)
+    if context_hits is None:
+        context_hits = RepositoryAnswerer.context_hits(hits)
     return QuestionTrace(
         question_id=question.question_id,
         discussion_id=question.discussion_id,
@@ -317,6 +319,7 @@ def run_repoprobe_question_traces(
     if generate_answers and resume_answers and summary_path.is_file():
         previous = json.loads(summary_path.read_text(encoding="utf-8"))
         previous_config = previous.get("configuration", {})
+        previous_config.setdefault("focus_call_sites", False)
         required_config = {
             "embedding_identity": runtime.embedder.identity,
             "vector_backend": runtime.settings.vector_backend,
@@ -325,6 +328,7 @@ def run_repoprobe_question_traces(
             "chat_max_tokens": runtime.settings.chat_max_tokens,
             "chat_temperature": runtime.settings.chat_temperature,
             "answer_prompt_style": runtime.settings.answer_prompt_style,
+            "focus_call_sites": runtime.settings.focus_call_sites,
             "answer_attempts": answer_attempts,
             "top_k": top_k,
             "retrieval_variant": retrieval_variant or "default",
@@ -398,6 +402,10 @@ def run_repoprobe_question_traces(
                 answer_latency_ms=answer_latency_ms,
                 answer_attempts=attempts_used,
                 answer_error=answer_error,
+                context_hits=(
+                    runtime.answerer.select_context(question.question, hits)
+                    if generate_answers else None
+                ),
             )
         )
         _write_jsonl(traces, traces_path)
@@ -429,6 +437,7 @@ def run_repoprobe_question_traces(
             "answer_prompt_style": (
                 runtime.settings.answer_prompt_style if generate_answers else ""
             ),
+            "focus_call_sites": generate_answers and runtime.settings.focus_call_sites,
             "answer_attempts": answer_attempts if generate_answers else 0,
             "repoprobe_catalog_commit": catalog_revision(catalog_path),
             "top_k": top_k,
