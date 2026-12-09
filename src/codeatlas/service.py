@@ -267,7 +267,9 @@ def search(request: SearchRequest) -> dict[str, object]:
         hits = build_runtime().query_retriever.search(
             Path(request.repository), request.query, top_k=request.top_k
         )
-    except (OSError, ValueError) as error:
+    except RuntimeError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    except (KeyError, OSError, ValueError) as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     return {
         "query": request.query,

@@ -62,7 +62,7 @@
           <div class="active-repository">
             <p class="eyebrow">Active repository</p>
             <h2 id="activeRepositoryName">选择一个代码仓库</h2>
-            <p id="activeRepositoryPath">索引完成后即可开始多轮问答</p>
+            <p id="activeRepositoryPath">索引完成后即可检索源码</p>
           </div>
           <div class="header-actions">
             <button class="secondary-button" id="reindexButton" type="button" disabled>
@@ -87,46 +87,72 @@
           </div>
         </section>
 
-        <section class="messages" id="messages" aria-live="polite">
-          <div class="welcome-card" id="welcomeCard">
-            <p class="eyebrow">Grounded code chat</p>
-            <h3>从代码证据开始，而不是从模型猜测开始。</h3>
-            <p>
-              询问调用链、错误处理、模块职责或配置来源。回答中的文件与行号可以直接打开查看。
-            </p>
-            <div class="prompt-suggestions">
-              <button type="button" data-prompt="这个仓库的核心执行流程是什么？">核心执行流程</button>
-              <button type="button" data-prompt="错误处理和重试逻辑在哪里？">错误与重试</button>
-              <button type="button" data-prompt="索引任务如何保证中断后的一致性？">索引一致性</button>
+        <div class="workspace-modes" role="group" aria-label="当前仓库操作">
+          <button type="button" data-mode="search" aria-controls="searchWorkspace" aria-pressed="true">源码检索</button>
+          <button type="button" data-mode="chat" aria-controls="chatWorkspace" aria-pressed="false">代码问答</button>
+        </div>
+
+        <section class="search-workspace" id="searchWorkspace" aria-label="源码检索">
+          <form class="search-form" id="searchForm">
+            <label for="searchInput">搜索当前仓库</label>
+            <div class="search-fields">
+              <input
+                id="searchInput"
+                type="search"
+                placeholder="函数名、文件路径或自然语言问题"
+                autocomplete="off"
+                required
+                disabled
+              />
+              <button class="primary-button" id="searchButton" type="submit" disabled>检索</button>
             </div>
+          </form>
+          <div class="search-results">
+            <p class="search-status muted" id="searchStatus" role="status">请先选择已完成索引的仓库。</p>
+            <ol id="searchResults" class="search-result-list"></ol>
           </div>
         </section>
 
-        <form class="composer" id="chatForm">
-          <label class="sr-only" for="questionInput">询问当前代码仓库</label>
-          <textarea
-            id="questionInput"
-            rows="2"
-            placeholder="选择已完成索引的仓库后开始提问…"
-            disabled
-          ></textarea>
-          <div class="composer-footer">
-            <span id="composerHint">回答仅使用本次召回的代码证据</span>
-            <button class="primary-button" id="sendButton" type="submit" disabled>发送</button>
+        <section class="chat-workspace hidden" id="chatWorkspace" aria-label="代码问答">
+          <div class="messages" id="messages" aria-live="polite">
+            <div class="welcome-card" id="welcomeCard">
+              <h3>用源码证据回答仓库问题</h3>
+              <p>
+                询问调用链、错误处理、模块职责或配置来源。点击回答中的文件和行号即可查看源码。
+              </p>
+              <div class="prompt-suggestions">
+                <button type="button" data-prompt="这个仓库的核心执行流程是什么？">核心执行流程</button>
+                <button type="button" data-prompt="错误处理和重试逻辑在哪里？">错误与重试</button>
+                <button type="button" data-prompt="索引任务如何保证中断后的一致性？">索引一致性</button>
+              </div>
+            </div>
           </div>
-        </form>
+          <form class="composer" id="chatForm">
+            <label class="sr-only" for="questionInput">询问当前代码仓库</label>
+            <textarea
+              id="questionInput"
+              rows="2"
+              placeholder="选择已完成索引的仓库后开始提问…"
+              disabled
+            ></textarea>
+            <div class="composer-footer">
+              <span id="composerHint">回答仅使用本次召回的代码证据</span>
+              <button class="primary-button" id="sendButton" type="submit" disabled>发送</button>
+            </div>
+          </form>
+        </section>
       </main>
 
-      <aside class="inspector-panel panel">
+      <aside class="inspector-panel panel search-mode" id="inspectorPanel">
         <div class="panel-heading inspector-heading">
           <div>
             <p class="eyebrow">Evidence inspector</p>
             <h2>证据与源码</h2>
           </div>
-          <span class="audit-badge neutral" id="auditBadge">等待回答</span>
+          <span class="audit-badge neutral" id="auditBadge">待检索</span>
         </div>
 
-        <section class="evidence-section">
+        <section class="evidence-section hidden" id="evidenceSection">
           <h3>本轮召回</h3>
           <div class="evidence-list" id="evidenceList">
             <p class="muted">流式回答开始后，召回证据会显示在这里。</p>
@@ -137,14 +163,14 @@
           <div class="source-heading">
             <div>
               <h3 id="sourceTitle">源码预览</h3>
-              <p id="sourceMeta">点击回答中的引用查看上下文</p>
+              <p id="sourceMeta">选择一条结果查看源码上下文</p>
             </div>
             <button class="text-button hidden" id="copySourceButton" type="button">复制</button>
           </div>
           <div class="source-view" id="sourceView">
             <div class="source-placeholder">
               <span>{ }</span>
-              <p>选择一条引用后显示带行号的代码。</p>
+              <p>点击结果或引用，查看带行号的代码。</p>
             </div>
           </div>
         </section>
