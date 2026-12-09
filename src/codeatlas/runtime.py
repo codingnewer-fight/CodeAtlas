@@ -46,6 +46,7 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
         enable_scoped_calls=settings.scoped_calls_enabled,
         enable_call_evidence=settings.focused_evidence_enabled,
         enable_module_evidence=settings.focused_evidence_enabled,
+        enable_lexical_module_anchor=settings.lexical_module_anchor_enabled,
         max_chunks_per_file=settings.retrieval_max_chunks_per_file,
     )
     query_rewriter = LLMQueryRewriter(settings) if settings.query_rewrite_enabled else None
@@ -67,6 +68,7 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
             enable_scoped_calls=settings.scoped_calls_enabled,
             enable_call_evidence=settings.focused_evidence_enabled,
             enable_module_evidence=settings.focused_evidence_enabled,
+            enable_lexical_module_anchor=settings.lexical_module_anchor_enabled,
             max_chunks_per_file=settings.retrieval_max_chunks_per_file,
         )
         graph = HybridRetriever(
@@ -77,6 +79,7 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
             enable_scoped_calls=settings.scoped_calls_enabled,
             enable_call_evidence=settings.focused_evidence_enabled,
             enable_module_evidence=settings.focused_evidence_enabled,
+            enable_lexical_module_anchor=settings.lexical_module_anchor_enabled,
             max_chunks_per_file=settings.retrieval_max_chunks_per_file,
         )
         query_retriever = AdaptiveRetriever(lexical, hybrid, graph)

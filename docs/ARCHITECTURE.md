@@ -48,6 +48,8 @@ Query embedding and FTS5 lexical retrieval run concurrently. A bounded process-l
 
 The optional focused-evidence retriever reranks natural-language call candidates using identifier and call-line overlap. It can also supplement a result with a source-only chunk from one of the three strongest runtime files, without requesting another embedding. Both passes reserve a limited number of result slots. The module pass protects the top hit and verified scoped call hits, and can replace a lower-ranked same-file hit to honor the file limit.
 
+An independent lexical option can reserve one of the three file slots for a runtime file already present in BM25 candidates. All terms in its compound filename must match the query. This can also activate on explanatory call questions with a clear filename match. The same source-read and result-slot limits apply.
+
 When query rewriting is enabled, the original question is retained and the chat model adds
 complementary identifier, control-flow, configuration and failure-handling queries. The base
 retriever embeds those queries in one batch. A second RRF stage merges per-query result lists,

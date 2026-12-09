@@ -296,6 +296,8 @@ RepoProbe 一键基准的工作区结构、固定 commit 策略和结果解读�
 
 复杂题实验使用 `CODEATLAS_FOCUSED_EVIDENCE_ENABLED=true`。它为自然语言调用题重排首轮候选，也能在首轮命中的少量文件里补一个源码片段。可以用 `navigation_and_focused_module_evidence` 跑独立对照。适用场景、分题型结果和实验设置见 [复杂题证据检索评测](docs/benchmarks/FOCUSED_EVIDENCE.md)。
 
+按词法文件名补查还需要 `CODEATLAS_LEXICAL_MODULE_ANCHOR_ENABLED=true`。两种复杂题策略与原基线的双仓库比较见 [词法文件补查与检索总测](docs/benchmarks/LEXICAL_MODULE_RECALL.md)。
+
 ## 4. 开发与验证
 
 ```powershell

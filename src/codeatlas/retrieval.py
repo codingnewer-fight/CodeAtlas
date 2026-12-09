@@ -13,6 +13,8 @@ from codeatlas.embeddings import Embedder
 from codeatlas.focused_evidence import (
     architecture_evidence_query,
     call_evidence_query,
+    lexical_module_anchor,
+    lexical_module_query,
     module_evidence_query,
     module_evidence_slot,
     rank_architecture_evidence,
@@ -54,6 +56,7 @@ class HybridRetriever:
         enable_call_evidence: bool = False,
         enable_architecture_evidence: bool = False,
         enable_module_evidence: bool = False,
+        enable_lexical_module_anchor: bool = False,
         max_chunks_per_file: int | None = None,
     ) -> None:
         self.storage = storage
@@ -71,6 +74,7 @@ class HybridRetriever:
         self.enable_call_evidence = enable_call_evidence
         self.enable_architecture_evidence = enable_architecture_evidence
         self.enable_module_evidence = enable_module_evidence
+        self.enable_lexical_module_anchor = enable_lexical_module_anchor
         if max_chunks_per_file is not None and max_chunks_per_file < 1:
             raise ValueError("Maximum chunks per file must be positive")
         self.max_chunks_per_file = max_chunks_per_file
@@ -292,9 +296,14 @@ class HybridRetriever:
                 repository_id, query, ranking, ranked, chunks, graph_ranks, scores,
                 candidates=candidates, profile=profile,
             )
-        if self.enable_module_evidence and module_evidence_query(query):
+        module_query = self.enable_module_evidence and module_evidence_query(query)
+        if self.enable_module_evidence and (
+            module_query or (self.enable_lexical_module_anchor and lexical_module_query(query))
+        ):
             ranked = self._focus_module(
                 repository_id, query, ranking, ranked, chunks, scores,
+                lexical=lexical,
+                require_anchor=not module_query,
                 protected=(set(ranked) - set(first_pass)) | scoped_call_ranks.keys(),
                 candidates=candidates, profile=profile,
             )
@@ -373,6 +382,8 @@ class HybridRetriever:
         chunks: dict[str, CodeChunk],
         scores: dict[str, float],
         *,
+        lexical: Sequence[CodeChunk],
+        require_anchor: bool,
         protected: set[str],
         candidates: dict[str, list[CodeChunk]] | None,
         profile: dict[str, float] | None,
@@ -382,11 +393,21 @@ class HybridRetriever:
             chunks[chunk_id].relative_path for chunk_id in ranking[:10]
             if runtime_weight(chunks[chunk_id].relative_path) == 1
         ))[:3]
+        anchor = None
+        if self.enable_lexical_module_anchor:
+            excluded = set(paths) | {chunks[chunk_id].relative_path for chunk_id in first_pass}
+            anchor = lexical_module_anchor(query, lexical, excluded)
+            if anchor is not None:
+                paths = [*paths[:2], anchor]
+        if require_anchor and anchor is None:
+            return first_pass
         source_chunks = self.storage.source_chunks_in_files(repository_id, paths, limit_per_file=48)
         returned_ids = set(first_pass)
         evidence = rank_module_evidence(
             query, [chunk for chunk in source_chunks if chunk.id not in returned_ids]
         )
+        if anchor is not None:
+            evidence.sort(key=lambda chunk: chunk.relative_path != anchor)
         result, added = module_evidence_slot(
             first_pass, evidence, chunks, self.max_chunks_per_file, protected
         )
@@ -481,18 +502,20 @@ def build_ablation_retrievers(
         retrievers["navigation_and_calls"] = ExactNavigationRetriever(
             storage, retrievers["call_sites"]
         )
-        for variant, call, architecture, module in (
-            ("call_evidence", True, False, False),
-            ("architecture_evidence", False, True, False),
-            ("focused_evidence", True, True, False),
-            ("module_evidence", False, False, True),
-            ("focused_module_evidence", True, False, True),
+        for variant, call, architecture, module, lexical_anchor in (
+            ("call_evidence", True, False, False, False),
+            ("architecture_evidence", False, True, False, False),
+            ("focused_evidence", True, True, False, False),
+            ("module_evidence", False, False, True, False),
+            ("focused_module_evidence", True, False, True, False),
+            ("lexical_module_evidence", True, False, True, True),
         ):
             evidence_retriever = HybridRetriever(
                 **shared, enable_graph=False, max_chunks_per_file=max_chunks_per_file,
                 prefer_runtime_calls=True, enable_scoped_calls=True,
                 enable_call_evidence=call, enable_architecture_evidence=architecture,
                 enable_module_evidence=module,
+                enable_lexical_module_anchor=lexical_anchor,
             )
             retrievers[variant] = evidence_retriever
             retrievers[f"navigation_and_{variant}"] = ExactNavigationRetriever(

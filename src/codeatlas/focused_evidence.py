@@ -65,6 +65,11 @@ def module_evidence_query(query: str) -> bool:
     )
 
 
+def lexical_module_query(query: str) -> bool:
+    """Allow a file anchor for explanatory phrasing that also describes a call."""
+    return bool(_EXPLANATION.search(query.strip()) and named_call_request(query) is None)
+
+
 def _stem(token: str) -> str:
     if len(token) > 4 and token.endswith("ied"):
         return token[:-3] + "y"
@@ -146,6 +151,30 @@ def rank_module_evidence(query: str, candidates: Sequence[CodeChunk]) -> list[Co
         if title + body >= 2:
             ranked.append(((title * 2 + body, title, body), chunk))
     return [chunk for _, chunk in sorted(ranked, key=lambda item: item[0], reverse=True)]
+
+
+def lexical_module_anchor(
+    query: str, lexical: Sequence[CodeChunk], excluded_paths: set[str]
+) -> str | None:
+    """Pick a file whose complete compound name occurs in the query's terms."""
+    terms = _terms(query)
+    if len(terms) < 2:
+        return None
+    matches: dict[str, set[str]] = {}
+    for chunk in lexical:
+        path = chunk.relative_path
+        if path in excluded_paths or path in matches or runtime_weight(path) < 1:
+            continue
+        name = _terms(PurePosixPath(path).stem)
+        if len(name) >= 2 and name <= terms:
+            matches[path] = name
+    if not matches:
+        return None
+    anchor = max(matches, key=lambda path: len(matches[path]))
+    # Avoid guessing between equally specific files with the same name.
+    if sum(name == matches[anchor] for name in matches.values()) > 1:
+        return None
+    return anchor
 
 
 def module_evidence_slot(

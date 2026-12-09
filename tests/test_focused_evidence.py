@@ -2,7 +2,7 @@ import hashlib
 from pathlib import Path
 
 from codeatlas.embeddings import HashingEmbedder
-from codeatlas.focused_evidence import reserve_evidence_slots
+from codeatlas.focused_evidence import lexical_module_anchor, reserve_evidence_slots
 from codeatlas.models import CodeChunk, SymbolDefinition
 from codeatlas.retrieval import HybridRetriever
 from codeatlas.storage import Storage
@@ -132,3 +132,44 @@ def test_module_evidence_fetches_source_without_vectors(tmp_path, monkeypatch) -
     assert stages["module_evidence"][0].id == snippet.id
     assert snippet.embedding == (1.0, 0.0)
     assert not hits[-1].chunk.embedding
+
+
+def test_lexical_file_anchor_requires_a_complete_unambiguous_runtime_name() -> None:
+    target = _chunk("tool", "", path="src/task_gateway.py")
+    test = _chunk("test", "", path="tests/task_gateway.py")
+    unrelated = _chunk("service", "", path="src/task_gateway_cache.py")
+    query = "How does the task gateway open a session?"
+    assert lexical_module_anchor(query, [test, unrelated, target], set()) == target.relative_path
+    assert lexical_module_anchor(query, [target], {target.relative_path}) is None
+    assert lexical_module_anchor("How does the task run?", [target], set()) is None
+    duplicate = _chunk("duplicate", "", path="legacy/task_gateway.py")
+    assert lexical_module_anchor(query, [target, duplicate], set()) is None
+
+
+def test_lexical_anchor_replaces_only_one_bounded_source_file(tmp_path, monkeypatch) -> None:
+    storage = Storage(tmp_path / "state.db")
+    repo = tmp_path / "repo"
+    storage.ensure_repository(str(repo.resolve()), "test")
+    head = [_chunk(f"seed_{index}", "def seed():") for index in range(10)]
+    anchor = _chunk("gateway", "    open_session()", path="src/task_gateway.py")
+    source = _chunk("open_session", "    open_session()", path=anchor.relative_path)
+    queries = []
+
+    def source_chunks(_repository_id, paths, *, limit_per_file):
+        queries.append((paths, limit_per_file))
+        return [source]
+
+    monkeypatch.setattr(storage, "lexical_search", lambda *_: [*head, anchor])
+    monkeypatch.setattr(storage, "source_chunks_in_files", source_chunks)
+    retriever = HybridRetriever(
+        storage,
+        HashingEmbedder(),
+        enable_vector=False,
+        enable_graph=False,
+        enable_module_evidence=True,
+        enable_lexical_module_anchor=True,
+    )
+    hits = retriever.search(repo, "How does the task gateway invoke its session handler?", top_k=10)
+    assert queries == [([head[0].relative_path, head[1].relative_path, anchor.relative_path], 48)]
+    assert hits[0].chunk.id == head[0].id
+    assert hits[-1].chunk.id == source.id
