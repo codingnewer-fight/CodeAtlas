@@ -123,8 +123,15 @@ codeatlas serve --host 127.0.0.1 --port 8000
 - 后台增量索引、实时进度与取消
 - 在左侧选择仓库后，在「源码检索」页输入文件名、符号或问题，点击结果查看带行号的源码
 - 多轮 SSE 流式问答和最终引用审计
+- 每轮问答显示检索、模型首字和总耗时。三个时间都从后端开始处理请求时计起，正文在引用校验后显示。
 - 点击 `[[path:start-end]]` 引用查看源码上下文
 - 删除 CodeAtlas 索引但保留本地源码
+
+可通过 `CODEATLAS_ANSWER_PROMPT_STYLE=compact` 请求简短的分点回答。
+`CODEATLAS_ANSWER_CONTEXT_MAX_CHARS` 控制发送给模型的源码片段字符预算，默认 40,000。
+预算按召回顺序保留完整片段，首条即使超出预算仍会保留。
+`CODEATLAS_CHAT_MAX_TOKENS` 可限制输出长度。这些设置作用于生成阶段，检索排序与 Top-K 由检索配置控制。
+三道真实源码题的延迟对照和人工核对结果见 [本地问答评测](docs/benchmarks/LOCAL_CHAT_LATENCY.md)。
 
 仓库管理 API：
 

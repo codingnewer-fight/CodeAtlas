@@ -282,9 +282,28 @@ function addMessage(role, text, { provisional = false } = {}) {
   content.className = "message-content";
   content.textContent = text;
   message.append(label, content);
+  const timing = role === "assistant" ? document.createElement("div") : null;
+  if (timing) {
+    timing.className = "message-timing hidden";
+    timing.title = "从服务端接到请求开始计时，模型首字包含检索耗时，正文在引用校验后显示";
+    message.append(timing);
+  }
   elements.messages.append(message);
   elements.messages.scrollTop = elements.messages.scrollHeight;
-  return { message, content };
+  return { message, content, timing };
+}
+
+function renderAnswerTimings(element, timings) {
+  const format = (ms) => ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(2)} s`;
+  const measures = [
+    ["检索", timings.retrieval_ms],
+    ["模型首字", timings.first_token_ms],
+    ["总耗时", timings.total_ms],
+  ];
+  const summary = measures.filter(([, ms]) => Number.isFinite(ms))
+    .map(([label, ms]) => `${label} ${format(ms)}`).join(" · ");
+  element.textContent = summary;
+  element.classList.toggle("hidden", !summary);
 }
 
 function renderAnswerContent(container, text) {
@@ -521,6 +540,7 @@ async function streamQuestion(repository, query, history, assistant, request) {
   const decoder = new TextDecoder();
   let buffer = "";
   let finalResult = null;
+  const timings = {};
   while (true) {
     const { value, done } = await reader.read();
     if (state.chatRequest !== request) return null;
@@ -535,6 +555,11 @@ async function streamQuestion(repository, query, history, assistant, request) {
         state.chatCitations = parsed.data.citations || [];
         updateInspector();
         assistant.content.textContent = "正在生成并校验代码引用…";
+        timings.retrieval_ms = parsed.data.retrieval_ms;
+        renderAnswerTimings(assistant.timing, timings);
+      } else if (parsed.event === "delta" && Number.isFinite(parsed.data.first_token_ms)) {
+        timings.first_token_ms = parsed.data.first_token_ms;
+        renderAnswerTimings(assistant.timing, timings);
       } else if (parsed.event === "done") {
         finalResult = parsed.data;
         assistant.message.classList.remove("provisional");
@@ -545,7 +570,11 @@ async function streamQuestion(repository, query, history, assistant, request) {
           parsed.data.grounded ? "verified" : "refused",
         ];
         updateInspector();
+        timings.total_ms = parsed.data.total_ms;
+        renderAnswerTimings(assistant.timing, timings);
       } else if (parsed.event === "error") {
+        timings.total_ms = parsed.data.total_ms;
+        renderAnswerTimings(assistant.timing, timings);
         const error = new Error(parsed.data.message || "流式回答失败");
         error.code = parsed.data.code;
         throw error;

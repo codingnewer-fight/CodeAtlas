@@ -155,6 +155,32 @@ def test_citation_map_prompt_lists_only_supplied_markers(
     assert "Place an exact citation marker immediately" in content
 
 
+def test_compact_answer_limits_context_and_keeps_exact_citations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = _hit()
+    later = replace(first, chunk=replace(first.chunk, id="other", relative_path="src/other.py"))
+    settings = replace(
+        _settings(tmp_path), answer_prompt_style="compact", answer_context_max_chars=90
+    )
+    answerer = RepositoryAnswerer(_Retriever([first, later]), settings)
+    request: dict[str, object] = {}
+
+    def fake_post(url: str, **kwargs: object) -> httpx.Response:
+        request.update(kwargs)
+        return _chat_response("It retries [[src/auth.py:10-20]].")
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    result = answerer.answer_from_hits("What happens?", [first, later])
+
+    assert result.grounded is True
+    assert result.hits == (first,)
+    content = request["json"]["messages"][-1]["content"]
+    assert "[[src/auth.py:10-20]]" in content
+    assert "src/other.py" not in content
+    assert "copy the exact condition" in content
+
+
 @pytest.mark.parametrize(
     ("generated", "reason"),
     [
@@ -334,14 +360,39 @@ def test_stream_preserves_evidence_when_chat_times_out(
 
     monkeypatch.setattr(httpx, "stream", time_out)
     evidence, error = service._stream_events(
-        answerer.stream_from_hits("How does refresh work?", [_hit()])
+        answerer.stream_from_hits("How does refresh work?", [_hit()]),
+        started=service.perf_counter(),
+        retrieval_ms=12.5,
     )
 
     assert evidence.startswith("event: evidence\n")
     assert "src/auth.py:10-20" in evidence
+    assert '"retrieval_ms":12.5' in evidence
     assert error.startswith("event: error\n")
     assert '"code":"chat_timeout"' in error
     assert '"retryable":true' in error
+    assert '"total_ms":' in error
+
+
+def test_stream_reports_first_token_once_and_total_on_completion(monkeypatch) -> None:
+    clock = iter((1.25, 1.75, 2.0))
+    monkeypatch.setattr(service, "perf_counter", lambda: next(clock))
+    events = (
+        AnswerStreamEvent("evidence", {}),
+        AnswerStreamEvent("delta", {"text": "first"}),
+        AnswerStreamEvent("delta", {"text": "second"}),
+        AnswerStreamEvent("done", {}),
+    )
+
+    evidence, first, later, done = service._stream_events(events, started=1.0, retrieval_ms=15.0)
+
+    assert '"retrieval_ms":15.0' in evidence
+    assert '"first_token_ms":250.0' in first
+    assert '"first_token_ms"' not in later
+    assert '"total_ms":750.0' in done
+    evidence, done = service._stream_events((events[0], events[-1]), started=1.0, retrieval_ms=2)
+    assert '"first_token_ms"' not in evidence + done
+    assert '"total_ms":1000.0' in done
 
 
 def test_service_serializes_sse_and_exposes_stream_route() -> None:

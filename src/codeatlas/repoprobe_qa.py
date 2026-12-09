@@ -23,7 +23,7 @@ from codeatlas.repoprobe import (
 )
 from codeatlas.retrieval import build_ablation_retrievers
 from codeatlas.runtime import build_runtime
-from codeatlas.settings import Settings
+from codeatlas.settings import DEFAULT_ANSWER_CONTEXT_MAX_CHARS, Settings
 
 
 @dataclass(slots=True, frozen=True)
@@ -321,6 +321,7 @@ def run_repoprobe_question_traces(
         previous_config = previous.get("configuration", {})
         previous_config.setdefault("focus_call_sites", False)
         previous_config.setdefault("direct_call_sites", False)
+        previous_config.setdefault("answer_context_max_chars", DEFAULT_ANSWER_CONTEXT_MAX_CHARS)
         required_config = {
             "embedding_identity": runtime.embedder.identity,
             "vector_backend": runtime.settings.vector_backend,
@@ -329,6 +330,7 @@ def run_repoprobe_question_traces(
             "chat_max_tokens": runtime.settings.chat_max_tokens,
             "chat_temperature": runtime.settings.chat_temperature,
             "answer_prompt_style": runtime.settings.answer_prompt_style,
+            "answer_context_max_chars": runtime.settings.answer_context_max_chars,
             "focus_call_sites": runtime.settings.focus_call_sites,
             "direct_call_sites": runtime.settings.direct_call_sites,
             "answer_attempts": answer_attempts,
@@ -438,6 +440,9 @@ def run_repoprobe_question_traces(
             ),
             "answer_prompt_style": (
                 runtime.settings.answer_prompt_style if generate_answers else ""
+            ),
+            "answer_context_max_chars": (
+                runtime.settings.answer_context_max_chars if generate_answers else 0
             ),
             "focus_call_sites": generate_answers and runtime.settings.focus_call_sites,
             "direct_call_sites": generate_answers and runtime.settings.direct_call_sites,

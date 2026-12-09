@@ -12,7 +12,7 @@ from codeatlas.direct_calls import direct_call_evidence
 from codeatlas.grounding import CitationAudit, audit_citations, markdown_lines
 from codeatlas.models import SearchHit
 from codeatlas.query_rewrite import Retriever
-from codeatlas.settings import Settings
+from codeatlas.settings import DEFAULT_ANSWER_CONTEXT_MAX_CHARS, Settings
 
 NO_EVIDENCE_ANSWER = (
     "无法基于当前检索证据给出可靠回答。请确认仓库已经完成索引，并提供更具体的问题。"
@@ -241,8 +241,10 @@ class RepositoryAnswerer:
             )
         if not 0 <= self.settings.chat_temperature <= 2:
             raise ValueError("CODEATLAS_CHAT_TEMPERATURE must be between 0 and 2")
-        if self.settings.answer_prompt_style not in {"baseline", "citation_map"}:
-            raise ValueError("CODEATLAS_ANSWER_PROMPT_STYLE must be baseline or citation_map")
+        if self.settings.answer_prompt_style not in {"baseline", "citation_map", "compact"}:
+            raise ValueError(
+                "CODEATLAS_ANSWER_PROMPT_STYLE must be baseline, citation_map or compact"
+            )
 
     def _guard_answer(
         self,
@@ -293,6 +295,17 @@ class RepositoryAnswerer:
                 "Answer only the current question. Keep the answer concise. "
                 "Place an exact citation marker immediately after every code claim. "
                 "If the excerpts do not support an answer, say what evidence is missing."
+            )
+        elif self.settings.answer_prompt_style == "compact":
+            instruction = (
+                "Answer in the question's language, in at most four short bullets. "
+                "Use the exact [[path:start-end]] markers after the claims they support. "
+                "For repository overviews, summarize the runtime implementation. "
+                "Examples and tests may illustrate one case, never establish the default flow. "
+                "For conditional behavior, copy the exact condition and pair it with what its "
+                "body does. If only a test or example is shown, say which behavior still lacks "
+                "implementation evidence. Say what is missing when excerpts are insufficient. "
+                "Omit code blocks and restatements."
             )
         else:
             instruction = (
@@ -373,8 +386,13 @@ class RepositoryAnswerer:
         if self._uses_focused_context(question, hits):
             scoped = [hit for hit in hits if hit.scoped_call_rank is not None]
             scoped.sort(key=lambda hit: hit.scoped_call_rank)
-            return self.context_hits(scoped[:3])
-        return self.context_hits(hits)
+            hits = scoped[:3]
+        budget = getattr(
+            self.settings, "answer_context_max_chars", DEFAULT_ANSWER_CONTEXT_MAX_CHARS
+        )
+        if budget == DEFAULT_ANSWER_CONTEXT_MAX_CHARS:
+            return self.context_hits(hits)
+        return self.context_hits(hits, max_chars=budget)
 
     def _uses_focused_context(self, question: str, hits: Sequence[SearchHit]) -> bool:
         question = question.strip()
@@ -387,7 +405,9 @@ class RepositoryAnswerer:
         )
 
     @staticmethod
-    def context_hits(hits: Sequence[SearchHit], *, max_chars: int = 40_000) -> list[SearchHit]:
+    def context_hits(
+        hits: Sequence[SearchHit], *, max_chars: int = DEFAULT_ANSWER_CONTEXT_MAX_CHARS
+    ) -> list[SearchHit]:
         selected: list[SearchHit] = []
         used = 0
         for hit in hits:

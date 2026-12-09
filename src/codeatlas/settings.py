@@ -4,6 +4,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+DEFAULT_ANSWER_CONTEXT_MAX_CHARS = 40_000
+
 
 def _env_bool(name: str, default: bool = False) -> bool:
     value = os.getenv(name)
@@ -50,6 +52,11 @@ class Settings:
     scoped_calls_enabled: bool = False
     focused_evidence_enabled: bool = False
     lexical_module_anchor_enabled: bool = False
+    answer_context_max_chars: int = DEFAULT_ANSWER_CONTEXT_MAX_CHARS
+
+    def __post_init__(self) -> None:
+        if self.answer_context_max_chars < 1:
+            raise ValueError("CODEATLAS_ANSWER_CONTEXT_MAX_CHARS must be positive")
 
     @property
     def database_path(self) -> Path:
@@ -126,5 +133,10 @@ class Settings:
             scoped_calls_enabled=_env_bool("CODEATLAS_SCOPED_CALLS_ENABLED"),
             focused_evidence_enabled=_env_bool("CODEATLAS_FOCUSED_EVIDENCE_ENABLED"),
             lexical_module_anchor_enabled=_env_bool("CODEATLAS_LEXICAL_MODULE_ANCHOR_ENABLED"),
+            answer_context_max_chars=int(
+                os.getenv(
+                    "CODEATLAS_ANSWER_CONTEXT_MAX_CHARS", str(DEFAULT_ANSWER_CONTEXT_MAX_CHARS)
+                )
+            ),
         )
 

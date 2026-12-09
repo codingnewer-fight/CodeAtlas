@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
+from time import perf_counter
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException
@@ -88,18 +90,37 @@ def _sse(events) -> str:
     )
 
 
-def _stream_events(events):
+def _stream_events(
+    events: Iterable[AnswerStreamEvent], *, started: float, retrieval_ms: float
+) -> Iterator[str]:
+    saw_delta = False
     try:
         for event in events:
+            if event.event == "evidence":
+                event = AnswerStreamEvent(event.event, event.data | {"retrieval_ms": retrieval_ms})
+            elif event.event == "delta" and not saw_delta:
+                saw_delta = True
+                event = AnswerStreamEvent(
+                    event.event, event.data | {"first_token_ms": _elapsed_ms(started)}
+                )
+            elif event.event == "done":
+                event = AnswerStreamEvent(
+                    event.event, event.data | {"total_ms": _elapsed_ms(started)}
+                )
             yield _sse((event,))
     except (ChatProviderError, ValueError, KeyError) as error:
         payload: dict[str, object] = {
             "message": str(error),
             "retryable": isinstance(error, ChatProviderError),
+            "total_ms": _elapsed_ms(started),
         }
         if isinstance(error, ChatProviderTimeout):
             payload["code"] = "chat_timeout"
         yield _sse((AnswerStreamEvent("error", payload),))
+
+
+def _elapsed_ms(started: float) -> float:
+    return round((perf_counter() - started) * 1_000, 2)
 
 
 def _repository_response(runtime, repository_id: int) -> dict[str, object]:
@@ -310,6 +331,7 @@ def ask(request: AskRequest) -> dict[str, object]:
 
 @app.post("/ask/stream")
 def ask_stream(request: AskRequest) -> StreamingResponse:
+    started = perf_counter()
     try:
         runtime = build_runtime()
         history = _history(request)
@@ -319,6 +341,7 @@ def ask_stream(request: AskRequest) -> StreamingResponse:
             history=history,
             top_k=request.top_k,
         )
+        retrieval_ms = _elapsed_ms(started)
     except RuntimeError as error:
         raise HTTPException(status_code=502, detail=str(error)) from error
     except (OSError, ValueError, KeyError) as error:
@@ -330,7 +353,7 @@ def ask_stream(request: AskRequest) -> StreamingResponse:
         history=history,
     )
     return StreamingResponse(
-        _stream_events(events),
+        _stream_events(events, started=started, retrieval_ms=retrieval_ms),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

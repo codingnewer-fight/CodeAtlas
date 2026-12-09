@@ -654,6 +654,12 @@ button:disabled {
   white-space: pre-wrap;
 }
 
+.message-timing {
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+}
+
 .message.user .message-content {
   margin-left: auto;
   background: var(--accent);
