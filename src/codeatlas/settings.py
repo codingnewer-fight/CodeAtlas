@@ -48,6 +48,7 @@ class Settings:
     exact_navigation_enabled: bool = False
     call_source_rerank_enabled: bool = False
     scoped_calls_enabled: bool = False
+    focused_evidence_enabled: bool = False
 
     @property
     def database_path(self) -> Path:
@@ -122,5 +123,6 @@ class Settings:
             exact_navigation_enabled=_env_bool("CODEATLAS_EXACT_NAVIGATION_ENABLED"),
             call_source_rerank_enabled=_env_bool("CODEATLAS_CALL_SOURCE_RERANK_ENABLED"),
             scoped_calls_enabled=_env_bool("CODEATLAS_SCOPED_CALLS_ENABLED"),
+            focused_evidence_enabled=_env_bool("CODEATLAS_FOCUSED_EVIDENCE_ENABLED"),
         )
 

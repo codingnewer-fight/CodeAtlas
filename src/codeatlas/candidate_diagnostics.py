@@ -41,9 +41,9 @@ def diagnose_candidates(
         for label, locations in ranks.items():
             if "returned" in locations:
                 outcome = "returned"
-            elif "before_file_limit" not in locations:
+            elif not locations:
                 outcome = "absent_from_candidates"
-            elif locations["before_file_limit"] <= top_k:
+            elif locations.get("before_file_limit", top_k + 1) <= top_k:
                 outcome = "displaced_by_file_limit"
             else:
                 outcome = "ranked_below_top_k"

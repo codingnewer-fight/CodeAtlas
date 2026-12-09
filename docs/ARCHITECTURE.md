@@ -46,6 +46,8 @@ This avoids comparing incomparable BM25 and cosine score scales. Graph expansion
 
 Query embedding and FTS5 lexical retrieval run concurrently. A bounded process-local cache reuses restored USearch indexes until the on-disk snapshot changes. After RRF, the default result selection takes up to two chunks from each file and fills unused slots with remaining ranked chunks. The cap can be tuned with `CODEATLAS_RETRIEVAL_MAX_CHUNKS_PER_FILE`; graph expansion can be disabled with `CODEATLAS_RETRIEVAL_GRAPH_ENABLED=false`.
 
+The optional focused-evidence retriever reranks natural-language call candidates using identifier and call-line overlap. It can also supplement a result with a source-only chunk from one of the three strongest runtime files, without requesting another embedding. Both passes reserve a limited number of result slots. The module pass protects the top hit and verified scoped call hits, and can replace a lower-ranked same-file hit to honor the file limit.
+
 When query rewriting is enabled, the original question is retained and the chat model adds
 complementary identifier, control-flow, configuration and failure-handling queries. The base
 retriever embeds those queries in one batch. A second RRF stage merges per-query result lists,

@@ -430,6 +430,30 @@ class Storage:
             ).fetchall()
         return [self._row_to_chunk(row) for row in rows]
 
+    def source_chunks_in_files(
+        self, repository_id: int, paths: Sequence[str], *, limit_per_file: int
+    ) -> list[CodeChunk]:
+        """Fetch source evidence from selected files without loading their vectors."""
+        if not paths or limit_per_file < 1:
+            return []
+        chunks = []
+        with self.connect() as connection:
+            for path in paths:
+                rows = connection.execute(
+                    """
+                    SELECT c.id, c.relative_path, c.language, c.symbol, c.kind,
+                           c.start_line, c.end_line, c.content, c.content_hash,
+                           c.vector_key, '[]' AS embedding_json
+                    FROM files f JOIN chunks c ON c.file_id = f.id
+                    WHERE f.repository_id = ? AND f.relative_path = ?
+                    ORDER BY c.start_line, c.end_line, c.id
+                    LIMIT ?
+                    """,
+                    (repository_id, path, limit_per_file),
+                )
+                chunks.extend(self._row_to_chunk(row) for row in rows)
+        return chunks
+
     def all_chunks(self, repository_id: int) -> list[CodeChunk]:
         with self.connect() as connection:
             rows = connection.execute(

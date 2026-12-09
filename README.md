@@ -294,6 +294,8 @@ RepoProbe 一键基准的工作区结构、固定 commit 策略和结果解读�
 
 设置 `CODEATLAS_DIRECT_CALL_SITES=true` 和 `CODEATLAS_SCOPED_CALLS_ENABLED=true` 可试用 Python 单调用点直接回答。代码能确认匹配表达式时，系统直接展示调用方、接收对象、方法和源码引用。双仓库评测见 [v0.21 基准报告](docs/benchmarks/CROSS_REPO_CALLS_V021.md)。
 
+复杂题实验使用 `CODEATLAS_FOCUSED_EVIDENCE_ENABLED=true`。它为自然语言调用题重排首轮候选，也能在首轮命中的少量文件里补一个源码片段。可以用 `navigation_and_focused_module_evidence` 跑独立对照。适用场景、分题型结果和实验设置见 [复杂题证据检索评测](docs/benchmarks/FOCUSED_EVIDENCE.md)。
+
 ## 4. 开发与验证
 
 ```powershell

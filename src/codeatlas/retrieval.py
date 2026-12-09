@@ -10,6 +10,16 @@ from typing import TYPE_CHECKING
 from codeatlas.ann import PersistentVectorIndex
 from codeatlas.call_ranking import prefers_runtime_code, runtime_weight, scoped_call_request
 from codeatlas.embeddings import Embedder
+from codeatlas.focused_evidence import (
+    architecture_evidence_query,
+    call_evidence_query,
+    module_evidence_query,
+    module_evidence_slot,
+    rank_architecture_evidence,
+    rank_call_evidence,
+    rank_module_evidence,
+    reserve_evidence_slots,
+)
 from codeatlas.models import CodeChunk, SearchHit
 from codeatlas.query_rewrite import MultiQueryRetriever, QueryRewriter
 from codeatlas.storage import Storage
@@ -41,6 +51,9 @@ class HybridRetriever:
         enable_graph: bool = True,
         prefer_runtime_calls: bool = False,
         enable_scoped_calls: bool = False,
+        enable_call_evidence: bool = False,
+        enable_architecture_evidence: bool = False,
+        enable_module_evidence: bool = False,
         max_chunks_per_file: int | None = None,
     ) -> None:
         self.storage = storage
@@ -55,6 +68,9 @@ class HybridRetriever:
         self.enable_graph = enable_graph
         self.prefer_runtime_calls = prefer_runtime_calls
         self.enable_scoped_calls = enable_scoped_calls
+        self.enable_call_evidence = enable_call_evidence
+        self.enable_architecture_evidence = enable_architecture_evidence
+        self.enable_module_evidence = enable_module_evidence
         if max_chunks_per_file is not None and max_chunks_per_file < 1:
             raise ValueError("Maximum chunks per file must be positive")
         self.max_chunks_per_file = max_chunks_per_file
@@ -243,7 +259,8 @@ class HybridRetriever:
             if candidates is not None:
                 candidates["call_sites"] = call_sites
 
-        ranked = sorted(scores, key=scores.__getitem__, reverse=True)
+        ranking = sorted(scores, key=scores.__getitem__, reverse=True)
+        ranked = ranking
         if candidates is not None:
             candidates.update(
                 lexical=lexical, vector=vector, graph=graph,
@@ -269,6 +286,18 @@ class HybridRetriever:
             ranked = ranked[:top_k]
         if profile is not None:
             profile["fusion_ms"] = (perf_counter() - fusion_started) * 1000
+        first_pass = ranked
+        if self.enable_call_evidence or self.enable_architecture_evidence:
+            ranked = self._focus_evidence(
+                repository_id, query, ranking, ranked, chunks, graph_ranks, scores,
+                candidates=candidates, profile=profile,
+            )
+        if self.enable_module_evidence and module_evidence_query(query):
+            ranked = self._focus_module(
+                repository_id, query, ranking, ranked, chunks, scores,
+                protected=(set(ranked) - set(first_pass)) | scoped_call_ranks.keys(),
+                candidates=candidates, profile=profile,
+            )
         return [
             SearchHit(
                 chunk=chunks[chunk_id],
@@ -280,6 +309,96 @@ class HybridRetriever:
             )
             for chunk_id in ranked
         ]
+
+    def _focus_evidence(
+        self,
+        repository_id: int,
+        query: str,
+        ranking: list[str],
+        first_pass: list[str],
+        chunks: dict[str, CodeChunk],
+        graph_ranks: dict[str, int],
+        scores: dict[str, float],
+        *,
+        candidates: dict[str, list[CodeChunk]] | None,
+        profile: dict[str, float] | None,
+    ) -> list[str]:
+        started = perf_counter()
+        returned_ids = set(first_pass)
+        if self.enable_call_evidence and call_evidence_query(query):
+            stage = "call_evidence"
+            evidence = rank_call_evidence(
+                query, [chunks[chunk_id] for chunk_id in ranking if chunk_id not in returned_ids]
+            )
+            slots = 2
+        elif self.enable_architecture_evidence and architecture_evidence_query(query):
+            stage = "architecture_evidence"
+            seeds = ranking[:5]
+            neighbors = self.storage.graph_neighbors(repository_id, seeds, limit=16)
+            evidence = rank_architecture_evidence(
+                query,
+                [chunk for chunk in neighbors if chunk.id not in returned_ids],
+                [chunks[chunk_id] for chunk_id in seeds],
+            )
+            neighbor_ranks = {chunk.id: rank for rank, chunk in enumerate(neighbors, 1)}
+            slots = 1
+        else:
+            return first_pass
+
+        result, added = reserve_evidence_slots(
+            first_pass, evidence, chunks, slots=slots,
+            max_chunks_per_file=self.max_chunks_per_file,
+        )
+        if stage == "architecture_evidence":
+            added_ids = set(added)
+            for chunk in evidence:
+                if chunk.id in added_ids:
+                    chunks.setdefault(chunk.id, chunk)
+                    rank = neighbor_ranks[chunk.id]
+                    graph_ranks.setdefault(chunk.id, rank)
+                    scores.setdefault(chunk.id, self.graph_weight / (self.rrf_k + rank))
+        if candidates is not None:
+            candidates[stage] = evidence
+        if profile is not None:
+            elapsed = (perf_counter() - started) * 1000
+            profile[f"{stage}_ms"] = elapsed
+        return result
+
+    def _focus_module(
+        self,
+        repository_id: int,
+        query: str,
+        ranking: list[str],
+        first_pass: list[str],
+        chunks: dict[str, CodeChunk],
+        scores: dict[str, float],
+        *,
+        protected: set[str],
+        candidates: dict[str, list[CodeChunk]] | None,
+        profile: dict[str, float] | None,
+    ) -> list[str]:
+        started = perf_counter()
+        paths = list(dict.fromkeys(
+            chunks[chunk_id].relative_path for chunk_id in ranking[:10]
+            if runtime_weight(chunks[chunk_id].relative_path) == 1
+        ))[:3]
+        source_chunks = self.storage.source_chunks_in_files(repository_id, paths, limit_per_file=48)
+        returned_ids = set(first_pass)
+        evidence = rank_module_evidence(
+            query, [chunk for chunk in source_chunks if chunk.id not in returned_ids]
+        )
+        result, added = module_evidence_slot(
+            first_pass, evidence, chunks, self.max_chunks_per_file, protected
+        )
+        if added:
+            chunk = next(chunk for chunk in evidence if chunk.id == added[0])
+            chunks.setdefault(chunk.id, chunk)
+            scores.setdefault(chunk.id, 1.0 / (self.rrf_k + len(ranking) + 1))
+        if candidates is not None:
+            candidates["module_evidence"] = evidence
+        if profile is not None:
+            profile["module_evidence_ms"] = (perf_counter() - started) * 1000
+        return result
 
     def _vector_search(
         self,
@@ -362,6 +481,23 @@ def build_ablation_retrievers(
         retrievers["navigation_and_calls"] = ExactNavigationRetriever(
             storage, retrievers["call_sites"]
         )
+        for variant, call, architecture, module in (
+            ("call_evidence", True, False, False),
+            ("architecture_evidence", False, True, False),
+            ("focused_evidence", True, True, False),
+            ("module_evidence", False, False, True),
+            ("focused_module_evidence", True, False, True),
+        ):
+            evidence_retriever = HybridRetriever(
+                **shared, enable_graph=False, max_chunks_per_file=max_chunks_per_file,
+                prefer_runtime_calls=True, enable_scoped_calls=True,
+                enable_call_evidence=call, enable_architecture_evidence=architecture,
+                enable_module_evidence=module,
+            )
+            retrievers[variant] = evidence_retriever
+            retrievers[f"navigation_and_{variant}"] = ExactNavigationRetriever(
+                storage, evidence_retriever
+            )
     if query_rewriter is not None:
         retrievers["hybrid_multi_query"] = MultiQueryRetriever(
             hybrid,
