@@ -35,6 +35,7 @@ class Settings:
     chat_temperature: float = 0.1
     answer_prompt_style: str = "baseline"
     focus_call_sites: bool = False
+    direct_call_sites: bool = False
     query_rewrite_enabled: bool = False
     query_rewrite_max_queries: int = 4
     query_rewrite_timeout_seconds: float = 60.0
@@ -96,6 +97,7 @@ class Settings:
             chat_temperature=float(os.getenv("CODEATLAS_CHAT_TEMPERATURE", "0.1")),
             answer_prompt_style=os.getenv("CODEATLAS_ANSWER_PROMPT_STYLE", "baseline").lower(),
             focus_call_sites=_env_bool("CODEATLAS_FOCUS_CALL_SITES"),
+            direct_call_sites=_env_bool("CODEATLAS_DIRECT_CALL_SITES"),
             query_rewrite_enabled=_env_bool("CODEATLAS_QUERY_REWRITE_ENABLED"),
             query_rewrite_max_queries=int(
                 os.getenv("CODEATLAS_QUERY_REWRITE_MAX_QUERIES", "4")

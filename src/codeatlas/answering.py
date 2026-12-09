@@ -8,6 +8,7 @@ from pathlib import Path
 
 import httpx
 
+from codeatlas.direct_calls import direct_call_evidence
 from codeatlas.grounding import CitationAudit, audit_citations, markdown_lines
 from codeatlas.models import SearchHit
 from codeatlas.query_rewrite import Retriever
@@ -34,6 +35,7 @@ class AnswerResult:
     citation_audit: CitationAudit | None = None
     grounded: bool = True
     refusal_reason: str | None = None
+    method: str = "model"
 
 
 @dataclass(slots=True, frozen=True)
@@ -119,6 +121,9 @@ class RepositoryAnswerer:
     ) -> AnswerResult:
         if not hits:
             return self._guard_answer("", hits, forced_reason="no_evidence")
+        direct = self._direct_call_answer(question, hits)
+        if direct is not None:
+            return direct
         context_hits = self.select_context(question, hits)
         self._validate_provider()
         messages = self._messages(question, context_hits, self._history(history))
@@ -149,9 +154,13 @@ class RepositoryAnswerer:
         *,
         history: Sequence[ConversationTurn] = (),
     ) -> Iterator[AnswerStreamEvent]:
-        context_hits = self.select_context(question, hits)
+        direct = self._direct_call_answer(question, hits)
+        context_hits = list(direct.hits) if direct else self.select_context(question, hits)
         evidence = [hit.chunk.citation for hit in context_hits]
         yield AnswerStreamEvent("evidence", {"citations": evidence})
+        if direct is not None:
+            yield AnswerStreamEvent("done", self._result_data(direct))
+            return
         if not hits:
             result = self._guard_answer("", hits, forced_reason="no_evidence")
             yield AnswerStreamEvent("done", self._result_data(result))
@@ -198,6 +207,24 @@ class RepositoryAnswerer:
         result = self._guard_answer("".join(parts), context_hits)
         yield AnswerStreamEvent("done", self._result_data(result))
 
+    def _direct_call_answer(self, question: str, hits: list[SearchHit]) -> AnswerResult | None:
+        evidence = self._direct_evidence(question, hits)
+        if not evidence:
+            return None
+        lines = [
+            f"- `{caller}` calls `{callee}` [[{hit.chunk.citation}]]."
+            for hit, caller, callee in evidence
+        ]
+        cited_hits = list(dict.fromkeys(hit for hit, _, _ in evidence))
+        return self._guard_answer("\n".join(lines), cited_hits, method="direct_call")
+
+    def _direct_evidence(
+        self, question: str, hits: Sequence[SearchHit]
+    ) -> list[tuple[SearchHit, str, str]]:
+        if not getattr(self.settings, "direct_call_sites", False):
+            return []
+        return direct_call_evidence(question, hits)
+
     def _validate_provider(self) -> None:
         if self.settings.chat_provider not in {"openai", "ollama"}:
             raise ValueError(f"Unsupported chat provider: {self.settings.chat_provider}")
@@ -217,6 +244,7 @@ class RepositoryAnswerer:
         hits: Sequence[SearchHit],
         *,
         forced_reason: str | None = None,
+        method: str = "model",
     ) -> AnswerResult:
         audit = audit_citations(generated, hits)
         repaired = normalize_citation_markers(generated, hits)
@@ -243,6 +271,7 @@ class RepositoryAnswerer:
             citation_audit=audit,
             grounded=grounded,
             refusal_reason=reason,
+            method=method,
         )
 
     def _messages(
@@ -325,12 +354,16 @@ class RepositoryAnswerer:
             "answer": result.answer,
             "grounded": result.grounded,
             "refusal_reason": result.refusal_reason,
+            "method": result.method,
             "citation_audit": (
                 asdict(result.citation_audit) if result.citation_audit is not None else None
             ),
         }
 
     def select_context(self, question: str, hits: Sequence[SearchHit]) -> list[SearchHit]:
+        evidence = self._direct_evidence(question, hits)
+        if evidence:
+            return list(dict.fromkeys(hit for hit, _, _ in evidence))
         if self._uses_focused_context(question, hits):
             scoped = [hit for hit in hits if hit.scoped_call_rank is not None]
             scoped.sort(key=lambda hit: hit.scoped_call_rank)

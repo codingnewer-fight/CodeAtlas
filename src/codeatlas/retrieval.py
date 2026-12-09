@@ -359,6 +359,9 @@ def build_ablation_retrievers(
         from codeatlas.exact_navigation import ExactNavigationRetriever
 
         retrievers["exact_navigation"] = ExactNavigationRetriever(storage, diverse)
+        retrievers["navigation_and_calls"] = ExactNavigationRetriever(
+            storage, retrievers["call_sites"]
+        )
     if query_rewriter is not None:
         retrievers["hybrid_multi_query"] = MultiQueryRetriever(
             hybrid,

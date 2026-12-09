@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
+from codeatlas.direct_calls import named_call_request
 from codeatlas.models import CodeChunk
 from codeatlas.text import code_tokens
 
@@ -69,6 +70,9 @@ def scoped_call_request(query: str, seeds: Sequence[CodeChunk]) -> tuple[str, se
     match = _SOURCE_CUE.search(query)
     if match and match.start(1) < cue.start():
         candidates.insert(0, match.group(1).rstrip("."))
+    explicit = named_call_request(query)
+    if explicit:
+        candidates.insert(0, explicit[0])
     for name in sorted(dict.fromkeys(candidates), key=lambda item: "." in item, reverse=True):
         if not any(symbol == name or symbol.startswith(name + ".") for symbol in symbols):
             continue
@@ -77,6 +81,8 @@ def scoped_call_request(query: str, seeds: Sequence[CodeChunk]) -> tuple[str, se
             for token in code_tokens(query)
             if token.isascii() and len(token) >= 3 and token not in _CALL_STOP
         } - set(code_tokens(name))
+        if explicit and name == explicit[0]:
+            terms.update(code_tokens(explicit[1]))
         for cue, aliases in _READ_CUES.items():
             if cue in query:
                 terms.update(aliases)

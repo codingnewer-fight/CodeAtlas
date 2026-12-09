@@ -320,6 +320,7 @@ def run_repoprobe_question_traces(
         previous = json.loads(summary_path.read_text(encoding="utf-8"))
         previous_config = previous.get("configuration", {})
         previous_config.setdefault("focus_call_sites", False)
+        previous_config.setdefault("direct_call_sites", False)
         required_config = {
             "embedding_identity": runtime.embedder.identity,
             "vector_backend": runtime.settings.vector_backend,
@@ -329,6 +330,7 @@ def run_repoprobe_question_traces(
             "chat_temperature": runtime.settings.chat_temperature,
             "answer_prompt_style": runtime.settings.answer_prompt_style,
             "focus_call_sites": runtime.settings.focus_call_sites,
+            "direct_call_sites": runtime.settings.direct_call_sites,
             "answer_attempts": answer_attempts,
             "top_k": top_k,
             "retrieval_variant": retrieval_variant or "default",
@@ -438,6 +440,7 @@ def run_repoprobe_question_traces(
                 runtime.settings.answer_prompt_style if generate_answers else ""
             ),
             "focus_call_sites": generate_answers and runtime.settings.focus_call_sites,
+            "direct_call_sites": generate_answers and runtime.settings.direct_call_sites,
             "answer_attempts": answer_attempts if generate_answers else 0,
             "repoprobe_catalog_commit": catalog_revision(catalog_path),
             "top_k": top_k,

@@ -599,8 +599,14 @@ def trace_answer_audit_command(
     candidate_focus_call_sites: Annotated[
         bool, typer.Option("--candidate-focus-call-sites")
     ] = False,
+    candidate_direct_call_sites: Annotated[
+        bool, typer.Option("--candidate-direct-call-sites")
+    ] = False,
+    category: Annotated[str | None, typer.Option("--category")] = None,
 ) -> None:
-    """Trace paired answers and the exact code evidence presented to the model."""
+    """Trace paired answers and the exact code evidence used."""
+    if candidate_focus_call_sites and candidate_direct_call_sites:
+        raise typer.BadParameter("Select one candidate answer strategy")
     try:
         commit = subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=repository, text=True, timeout=10
@@ -632,11 +638,19 @@ def trace_answer_audit_command(
             variants[candidate], replace(runtime.settings, focus_call_sites=True)
         )
         candidate_label = f"{candidate}_focused"
+    if candidate_direct_call_sites:
+        base_answerer = RepositoryAnswerer(
+            variants[baseline], replace(runtime.settings, direct_call_sites=False)
+        )
+        focus_answerer = RepositoryAnswerer(
+            variants[candidate], replace(runtime.settings, direct_call_sites=True)
+        )
+        candidate_label = f"{candidate}_direct"
     try:
         report = trace_answer_audit(
             base_answerer,
             repository,
-            load_cases(dataset),
+            [case for case in load_cases(dataset) if category is None or case.category == category],
             (baseline, variants[baseline]),
             (candidate_label, variants[candidate]),
             top_k=top_k,

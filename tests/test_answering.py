@@ -352,3 +352,49 @@ def test_citation_inside_fenced_code_cannot_authorize_an_answer(
     assert result.citation_audit.valid == (citation,)
     unclosed = f"{fence}python\n[[{citation}]]"
     assert answerer._guard_answer(unclosed, [_hit()]).refusal_reason == "missing_citations"
+
+
+def test_direct_call_reproduces_receiver_and_streams_the_same_evidence(tmp_path: Path) -> None:
+    settings = replace(_settings(tmp_path), direct_call_sites=True, chat_model="")
+    source = _hit()
+    hit = replace(
+        source,
+        scoped_call_rank=1,
+        chunk=replace(
+            source.chunk,
+            symbol="CallbackContext.save_artifact",
+            content=(
+                "    async def save_artifact(self):\n"
+                "        async def callback():\n"
+                "            await self.save_artifact()\n"
+                "        return await self._invocation_context.artifact_service.save_artifact()"
+            ),
+        ),
+    )
+    answerer = RepositoryAnswerer(_Retriever([hit]), settings)
+    question = "Where does CallbackContext call save_artifact to store an artifact version?"
+    answer = answerer.ask(tmp_path, question)
+    assert answer.grounded and answer.method == "direct_call"
+    assert "self._invocation_context.artifact_service.save_artifact" in answer.answer
+    assert "self.save_artifact" not in answer.answer
+    assert answer.citation_audit.valid == (hit.chunk.citation,)
+    streamed = list(answerer.stream_from_hits(question, [hit]))
+    assert [event.event for event in streamed] == ["evidence", "done"]
+    assert streamed[-1].data["answer"] == answer.answer
+    assert streamed[-1].data["method"] == "direct_call"
+
+
+def test_direct_call_falls_back_for_missing_receiver_or_qualified_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = replace(_settings(tmp_path), direct_call_sites=True)
+    source = _hit()
+    hit = replace(source, scoped_call_rank=1)
+    reply = f"Available excerpt [[{hit.chunk.citation}]]."
+    monkeypatch.setattr(httpx, "post", lambda *args, **kwargs: _chat_response(reply))
+    answerer = RepositoryAnswerer(_Retriever([hit]), settings)
+    for question in (
+        "Where does refresh_token call retry_login while rewinding all sessions?",
+        "Where does refresh_token call other.retry_login?",
+    ):
+        assert answerer.ask(tmp_path, question).method == "model"

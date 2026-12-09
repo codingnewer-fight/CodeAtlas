@@ -107,6 +107,7 @@ def trace_answer_audit(
                     asdict(answer.citation_audit) if answer and answer.citation_audit else None
                 ),
                 "answer_error": answer_error,
+                "answer_method": answer.method if answer else None,
             }
             row["review_id"] = _review_id(row, repository_commit)
             rows.append(row)
@@ -128,6 +129,12 @@ def trace_answer_audit(
                 baseline[0]: getattr(settings, "focus_call_sites", False),
                 candidate[0]: getattr(
                     (candidate_answerer or answerer).settings, "focus_call_sites", False
+                ),
+            },
+            "direct_call_sites": {
+                baseline[0]: getattr(settings, "direct_call_sites", False),
+                candidate[0]: getattr(
+                    (candidate_answerer or answerer).settings, "direct_call_sites", False
                 ),
             },
             "shared_retrieval": baseline[1] is candidate[1],
