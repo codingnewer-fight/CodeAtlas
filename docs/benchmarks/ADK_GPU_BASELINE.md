@@ -76,10 +76,17 @@ No question changed its recall or Hit@10 outcome. MRR stayed at 0.478. The speed
 comes from the local HTTP client change under this run's environment. Model weights,
 retrieval, and chunking were identical. This measures retrieval, excluding generation.
 
+The same protocol was repeated on the 24-question Flask snapshot in the v0.21 report.
+Recall@10 remained **91.7%** and MRR remained **0.823**. Overall mean latency went
+from **1,013 to 137 ms**, and P95 from **1,567 to 228 ms**. Call-relationship P95 was
+1,567 → 246 ms at 100.0% Recall@10. Architecture P95 was 1,581 → 228 ms at 75.0%
+Recall@10. None of the 24 questions gained or lost recall.
+
 To reproduce the paired comparison in the updated checkout, configure the pinned
 Ollama index as above. Run the following in the CodeAtlas Python environment with
 two existing paths substituted. The wrapper restores the previous transport for
-the duration of each baseline request.
+the duration of each baseline request. For Flask, use its checkout and index and
+change the dataset to `examples/evaluation/flask-cross-repo-v021.jsonl`.
 
 ```python
 from pathlib import Path
