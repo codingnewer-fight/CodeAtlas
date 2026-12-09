@@ -8,7 +8,7 @@ from pathlib import Path
 
 import httpx
 
-from codeatlas.grounding import CitationAudit, audit_citations
+from codeatlas.grounding import CitationAudit, audit_citations, markdown_lines
 from codeatlas.models import SearchHit
 from codeatlas.query_rewrite import Retriever
 from codeatlas.settings import Settings
@@ -16,9 +16,7 @@ from codeatlas.settings import Settings
 NO_EVIDENCE_ANSWER = (
     "无法基于当前检索证据给出可靠回答。请确认仓库已经完成索引，并提供更具体的问题。"
 )
-UNVERIFIED_ANSWER = (
-    "模型生成的回答未通过代码引用校验，因此本次结果已被拦截。请缩小问题范围后重试。"
-)
+UNVERIFIED_ANSWER = "模型生成的回答未通过代码引用校验，因此本次结果已被拦截。请缩小问题范围后重试。"
 
 
 @dataclass(slots=True, frozen=True)
@@ -56,21 +54,20 @@ symbols or APIs. Conversation history may resolve references such as 'it' or 'th
 but it is not evidence; only the current repository excerpts are evidence."""
 
 _SINGLE_CITATION = re.compile(r"(?<!\[)\[([^\[\]\n]+:\d+-\d+)\](?!\])")
-_CODE_FENCE = re.compile(r"(```.*?```)", re.DOTALL)
 
 
 def normalize_citation_markers(generated: str, hits: Sequence[SearchHit]) -> str:
     """Repair single-bracket syntax only for citations present in the LLM context."""
     allowed = {hit.chunk.citation for hit in hits}
-    parts = _CODE_FENCE.split(generated)
-    for index in range(0, len(parts), 2):
-        parts[index] = _SINGLE_CITATION.sub(
-            lambda match: (
-                f"[[{match.group(1)}]]" if match.group(1) in allowed else match.group(0)
-            ),
-            parts[index],
+    return "".join(
+        _SINGLE_CITATION.sub(
+            lambda match: f"[[{match.group(1)}]]" if match.group(1) in allowed else match.group(0),
+            line,
         )
-    return "".join(parts)
+        if is_prose
+        else line
+        for line, is_prose in markdown_lines(generated)
+    )
 
 
 class RepositoryAnswerer:
@@ -321,9 +318,7 @@ class RepositoryAnswerer:
         }
 
     @staticmethod
-    def context_hits(
-        hits: Sequence[SearchHit], *, max_chars: int = 40_000
-    ) -> list[SearchHit]:
+    def context_hits(hits: Sequence[SearchHit], *, max_chars: int = 40_000) -> list[SearchHit]:
         selected: list[SearchHit] = []
         used = 0
         for hit in hits:
@@ -337,6 +332,4 @@ class RepositoryAnswerer:
 
     @staticmethod
     def _context(hits: Sequence[SearchHit]) -> str:
-        return "\n".join(
-            f"[[{hit.chunk.citation}]]\n{hit.chunk.content}\n" for hit in hits
-        )
+        return "\n".join(f"[[{hit.chunk.citation}]]\n{hit.chunk.content}\n" for hit in hits)

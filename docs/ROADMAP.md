@@ -47,6 +47,7 @@
 - [x] Exact navigation and a pinned, source-checked line-level retrieval pilot
 - [x] Candidate diagnostics with source, fusion and file diversity ranks
 - [x] Scoped outgoing call-site expansion with line-aware chunk lookup
+- [x] Paired answer evidence tracing and review bound to the original answer/context
 - [ ] Interactive trace viewer
 
 ## v0.4 - Agent/RAG application

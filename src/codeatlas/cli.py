@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
@@ -9,9 +10,20 @@ from typing import Annotated
 import typer
 
 from codeatlas.adaptive_retrieval import AdaptiveRetriever
+from codeatlas.answer_audit import (
+    prepare_answer_review,
+    summarize_answer_audit,
+    trace_answer_audit,
+)
 from codeatlas.answer_comparison import compare_answer_runs, compare_answer_traces
 from codeatlas.candidate_diagnostics import diagnose_candidates
-from codeatlas.evaluation import benchmark_ablation, benchmark_paired, compare_retrievers, evaluate
+from codeatlas.evaluation import (
+    benchmark_ablation,
+    benchmark_paired,
+    compare_retrievers,
+    evaluate,
+    load_cases,
+)
 from codeatlas.exact_navigation import ExactNavigationRetriever
 from codeatlas.git_history import generate_git_history_cases, write_git_history_dataset
 from codeatlas.progress import index_progress_reporter
@@ -573,6 +585,82 @@ def score_repoprobe_command(
         progress=lambda message: typer.echo(f"[CodeAtlas] {message}"),
     )
     _emit_json(summary.to_dict(), None)
+
+
+@app.command("trace-answer-audit")
+def trace_answer_audit_command(
+    dataset: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    repository: Annotated[Path, typer.Option("--repo", exists=True, file_okay=False)],
+    output: Annotated[Path, typer.Option("--output")],
+    baseline: Annotated[str, typer.Option("--baseline")] = "call_source",
+    candidate: Annotated[str, typer.Option("--candidate")] = "call_sites",
+    top_k: Annotated[int, typer.Option(min=1, max=20)] = 10,
+) -> None:
+    """Trace paired answers and the exact code evidence presented to the model."""
+    try:
+        commit = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=repository, text=True, timeout=10
+        ).strip()
+        dirty = subprocess.check_output(
+            ["git", "status", "--porcelain"], cwd=repository, text=True, timeout=10
+        ).strip()
+    except (OSError, subprocess.SubprocessError) as error:
+        raise typer.BadParameter("The repository must be a Git checkout") from error
+    if dirty:
+        raise typer.BadParameter("Use a clean checkout at the dataset commit for an audit")
+    runtime = build_runtime()
+    variants = build_ablation_retrievers(
+        runtime.storage,
+        runtime.embedder,
+        vector_index=runtime.vector_index,
+        max_chunks_per_file=runtime.settings.retrieval_max_chunks_per_file,
+    )
+    if baseline not in variants or candidate not in variants:
+        raise typer.BadParameter(f"Choose variants from {', '.join(variants)}")
+    try:
+        report = trace_answer_audit(
+            runtime.answerer,
+            repository,
+            load_cases(dataset),
+            (baseline, variants[baseline]),
+            (candidate, variants[candidate]),
+            top_k=top_k,
+            repository_commit=commit,
+            progress=lambda message: typer.echo(message, err=True),
+        )
+    except ValueError as error:
+        raise typer.BadParameter(str(error)) from error
+    _emit_json(report, output)
+
+
+@app.command("prepare-answer-review")
+def prepare_answer_review_command(
+    trace: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    output: Annotated[Path, typer.Option("--output")],
+) -> None:
+    """Create a pending review sheet for traced answers."""
+    try:
+        rows = prepare_answer_review(json.loads(trace.read_text(encoding="utf-8")))
+    except (ValueError, KeyError, TypeError) as error:
+        raise typer.BadParameter(f"Invalid answer trace: {error}") from error
+    _emit_json({"reviews": rows}, output)
+
+
+@app.command("summarize-answer-audit")
+def summarize_answer_audit_command(
+    trace: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    review: Annotated[Path, typer.Option("--review", exists=True, dir_okay=False)],
+    output: Annotated[Path, typer.Option("--output")],
+) -> None:
+    """Combine paired evidence coverage with reviewed answer outcomes."""
+    try:
+        report = summarize_answer_audit(
+            json.loads(trace.read_text(encoding="utf-8")),
+            json.loads(review.read_text(encoding="utf-8"))["reviews"],
+        )
+    except (ValueError, KeyError, TypeError) as error:
+        raise typer.BadParameter(f"Invalid answer trace or review: {error}") from error
+    _emit_json(report, output)
 
 
 @app.command("compare-answer-traces")

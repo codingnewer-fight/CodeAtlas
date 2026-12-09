@@ -104,9 +104,9 @@ def test_multiturn_answer_uses_history_for_retrieval_and_generation(
         "assistant",
         "user",
     ]
-    assert messages[-1]["content"].rfind("Current question:") > messages[-1][
-        "content"
-    ].rfind("Current repository excerpts:")
+    assert messages[-1]["content"].rfind("Current question:") > messages[-1]["content"].rfind(
+        "Current repository excerpts:"
+    )
     assert "exact [[path:start-end]] marker" in messages[-1]["content"]
     assert result.grounded is True
     assert result.refusal_reason is None
@@ -227,8 +227,7 @@ def test_citation_to_retrieved_but_truncated_chunk_is_rejected(
 
 def test_repairs_only_known_single_bracket_citations_outside_code() -> None:
     generated = (
-        "A claim [src/auth.py:10-20]. Unknown [missing.py:1-2].\n"
-        "```text\n[src/auth.py:10-20]\n```"
+        "A claim [src/auth.py:10-20]. Unknown [missing.py:1-2].\n```text\n[src/auth.py:10-20]\n```"
     )
     repaired = normalize_citation_markers(generated, [_hit()])
     assert "A claim [[src/auth.py:10-20]]." in repaired
@@ -269,9 +268,7 @@ class _StreamResponse:
             "[[src/auth.py:10-20]].",
         )
         for chunk in chunks:
-            yield "data: " + json.dumps(
-                {"choices": [{"delta": {"content": chunk}}]}
-            )
+            yield "data: " + json.dumps({"choices": [{"delta": {"content": chunk}}]})
         yield "data: [DONE]"
 
 
@@ -303,9 +300,7 @@ def test_stream_marks_deltas_provisional_and_finishes_with_audit(
 
 class _UncitedStreamResponse(_StreamResponse):
     def iter_lines(self):
-        yield "data: " + json.dumps(
-            {"choices": [{"delta": {"content": "It retries login."}}]}
-        )
+        yield "data: " + json.dumps({"choices": [{"delta": {"content": "It retries login."}}]})
         yield "data: [DONE]"
 
 
@@ -341,3 +336,19 @@ def test_service_serializes_sse_and_exposes_stream_route() -> None:
     assert 'data: {"text":"代码","provisional":true}' in rendered
     assert rendered.endswith("\n\n")
     assert "/ask/stream" in {route.path for route in service.app.routes}
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~~"])
+def test_citation_inside_fenced_code_cannot_authorize_an_answer(
+    tmp_path: Path,
+    fence: str,
+) -> None:
+    answerer = RepositoryAnswerer(_Retriever([_hit()]), _settings(tmp_path))
+    citation = _hit().chunk.citation
+    code = f"{fence}python\n[[{citation}]]\n{fence}\n"
+    assert answerer._guard_answer(code, [_hit()]).refusal_reason == "missing_citations"
+    result = answerer._guard_answer(code + f"Source [[{citation}]]", [_hit()])
+    assert result.grounded
+    assert result.citation_audit.valid == (citation,)
+    unclosed = f"{fence}python\n[[{citation}]]"
+    assert answerer._guard_answer(unclosed, [_hit()]).refusal_reason == "missing_citations"

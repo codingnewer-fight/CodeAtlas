@@ -233,18 +233,34 @@ function addMessage(role, text, { provisional = false } = {}) {
 function renderAnswerContent(container, text) {
   container.replaceChildren();
   const pattern = /\[\[([^\[\]\r\n]+):(\d+)-(\d+)\]\]/g;
-  let cursor = 0;
-  for (const match of text.matchAll(pattern)) {
-    container.append(document.createTextNode(text.slice(cursor, match.index)));
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "citation-button";
-    button.textContent = match[0];
-    button.addEventListener("click", () => openCitation(`${match[1]}:${match[2]}-${match[3]}`));
-    container.append(button);
-    cursor = match.index + match[0].length;
+  let opening = "";
+  for (const line of text.match(/[^\r\n]*(?:\r\n|\r|\n|$)/g) || []) {
+    if (!line) continue;
+    const fence = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)/.exec(line);
+    if (opening) {
+      container.append(document.createTextNode(line));
+      if (fence && fence[1].startsWith(opening) && !fence[2].trim()) opening = "";
+      continue;
+    }
+    if (fence && (fence[1].startsWith("~") || !fence[2].includes("`"))) {
+      opening = fence[1];
+      container.append(document.createTextNode(line));
+      continue;
+    }
+    let cursor = 0;
+    for (const match of line.matchAll(pattern)) {
+      container.append(document.createTextNode(line.slice(cursor, match.index)));
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "citation-button";
+      button.textContent = match[0];
+      const marker = match[1] + ":" + match[2] + "-" + match[3];
+      button.addEventListener("click", () => openCitation(marker));
+      container.append(button);
+      cursor = match.index + match[0].length;
+    }
+    container.append(document.createTextNode(line.slice(cursor)));
   }
-  container.append(document.createTextNode(text.slice(cursor)));
 }
 
 function renderEvidence(citations) {
