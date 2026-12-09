@@ -69,6 +69,8 @@ $env:CODEATLAS_EMBEDDING_MODEL = "your-embedding-model"
 codeatlas index "D:\path\to\repository"
 ```
 
+如果有独立的 PyTorch CUDA 环境，可以按需启动 [BGE-M3 本地 Embedding 服务](integrations/bge_m3/README.md)，用同一题集对照 Ollama 的召回、检索延迟与建索引时间。
+
 本地 Ollama 问答使用 OpenAI 兼容接口，可直接复用已安装的 Qwen：
 
 ```powershell
