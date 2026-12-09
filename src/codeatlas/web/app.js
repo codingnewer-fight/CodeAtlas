@@ -546,7 +546,9 @@ async function streamQuestion(repository, query, history, assistant, request) {
         ];
         updateInspector();
       } else if (parsed.event === "error") {
-        throw new Error(parsed.data.message || "流式回答失败");
+        const error = new Error(parsed.data.message || "流式回答失败");
+        error.code = parsed.data.code;
+        throw error;
       }
     }
     if (done) break;
@@ -579,8 +581,14 @@ async function submitQuestion(query) {
     if (state.chatRequest !== request) return;
     assistant.message.classList.remove("provisional");
     assistant.message.classList.add("refused");
-    assistant.content.textContent = `请求失败：${error.message}`;
-    state.chatBadge = ["请求失败", "refused"];
+    if (error.code === "chat_timeout") {
+      assistant.content.textContent = "代码已检索到，本地模型生成超时。你可以查看右侧证据，或重新发送问题。";
+      state.chatBadge = ["生成超时", "refused"];
+      if (!elements.questionInput.value) elements.questionInput.value = query.trim();
+    } else {
+      assistant.content.textContent = `请求失败：${error.message}`;
+      state.chatBadge = ["请求失败", "refused"];
+    }
     updateInspector();
   } finally {
     if (state.chatRequest === request) {

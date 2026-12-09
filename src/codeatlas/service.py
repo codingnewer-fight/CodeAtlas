@@ -15,6 +15,7 @@ from codeatlas.answering import (
     AnswerResult,
     AnswerStreamEvent,
     ChatProviderError,
+    ChatProviderTimeout,
     ConversationTurn,
 )
 from codeatlas.index_jobs import IndexJobManager
@@ -92,14 +93,13 @@ def _stream_events(events):
         for event in events:
             yield _sse((event,))
     except (ChatProviderError, ValueError, KeyError) as error:
-        yield _sse(
-            (
-                AnswerStreamEvent(
-                    "error",
-                    {"message": str(error), "retryable": isinstance(error, ChatProviderError)},
-                ),
-            )
-        )
+        payload: dict[str, object] = {
+            "message": str(error),
+            "retryable": isinstance(error, ChatProviderError),
+        }
+        if isinstance(error, ChatProviderTimeout):
+            payload["code"] = "chat_timeout"
+        yield _sse((AnswerStreamEvent("error", payload),))
 
 
 def _repository_response(runtime, repository_id: int) -> dict[str, object]:

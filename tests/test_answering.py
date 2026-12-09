@@ -324,6 +324,26 @@ def test_stream_done_replaces_uncited_generation_with_refusal(
     assert events[-1].data["refusal_reason"] == "missing_citations"
 
 
+def test_stream_preserves_evidence_when_chat_times_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answerer = RepositoryAnswerer(_Retriever([_hit()]), _settings(tmp_path))
+
+    def time_out(*args, **kwargs):
+        raise httpx.ReadTimeout("timed out")
+
+    monkeypatch.setattr(httpx, "stream", time_out)
+    evidence, error = service._stream_events(
+        answerer.stream_from_hits("How does refresh work?", [_hit()])
+    )
+
+    assert evidence.startswith("event: evidence\n")
+    assert "src/auth.py:10-20" in evidence
+    assert error.startswith("event: error\n")
+    assert '"code":"chat_timeout"' in error
+    assert '"retryable":true' in error
+
+
 def test_service_serializes_sse_and_exposes_stream_route() -> None:
     rendered = service._sse(
         (

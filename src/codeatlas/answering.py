@@ -48,6 +48,10 @@ class ChatProviderError(RuntimeError):
     pass
 
 
+class ChatProviderTimeout(ChatProviderError):
+    pass
+
+
 SYSTEM_PROMPT = """You answer questions about a code repository using only the supplied excerpts.
 Every factual claim about the code must cite one or more excerpt markers exactly as written.
 For example: [[src/auth.py:10-42]]. If evidence is insufficient, say what is missing instead
@@ -199,6 +203,8 @@ class RepositoryAnswerer:
                             "delta",
                             {"text": text, "provisional": True},
                         )
+        except httpx.TimeoutException as error:
+            raise ChatProviderTimeout("The chat model timed out during generation.") from error
         except httpx.HTTPError as error:
             raise ChatProviderError(f"Chat provider stream failed: {error}") from error
         except (json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
