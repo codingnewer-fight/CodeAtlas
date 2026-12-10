@@ -235,7 +235,10 @@ class RepositoryAnswerer:
                     if data == "[DONE]":
                         break
                     payload = json.loads(data)
-                    delta = payload["choices"][0].get("delta", {}).get("content")
+                    choices = payload.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta", {}).get("content")
                     if delta:
                         text = str(delta)
                         parts.append(text)

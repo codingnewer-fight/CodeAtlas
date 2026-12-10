@@ -486,3 +486,29 @@ def test_citation_audit_allows_subrange_inside_supplied_chunk_and_rejects_out_of
     out_of_bounds = answerer._guard_answer("See [[src/auth.py:8-18]].", [_hit()])
     assert out_of_bounds.grounded is False
     assert out_of_bounds.refusal_reason == "invalid_citations"
+
+
+def test_stream_skips_empty_choices_usage_chunks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answerer = RepositoryAnswerer(_Retriever([_hit()]), _settings(tmp_path))
+
+    class _FakeStream:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def raise_for_status(self):
+            return None
+
+        def iter_lines(self):
+            yield 'data: {"choices":[{"delta":{"content":"Retries [[src/auth.py:10-20]]."}}]}'
+            yield 'data: {"choices":[],"usage":{"total_tokens":12}}'
+            yield "data: [DONE]"
+
+    monkeypatch.setattr(httpx, "stream", lambda *args, **kwargs: _FakeStream())
+    events = list(answerer.stream_from_hits("How does it retry?", [_hit()]))
+    assert events[-1].event == "done"
+    assert events[-1].data["grounded"] is True
