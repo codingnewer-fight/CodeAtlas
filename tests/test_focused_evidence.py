@@ -173,3 +173,97 @@ def test_lexical_anchor_replaces_only_one_bounded_source_file(tmp_path, monkeypa
     assert queries == [([head[0].relative_path, head[1].relative_path, anchor.relative_path], 48)]
     assert hits[0].chunk.id == head[0].id
     assert hits[-1].chunk.id == source.id
+
+
+def test_test_bridge_swaps_top_test_chunk_for_invoked_runtime_implementation(
+    tmp_path, monkeypatch
+) -> None:
+    from codeatlas.models import SymbolEdge
+
+    storage = Storage(tmp_path / "state.db")
+    repo = tmp_path / "repo"
+    repo_id = storage.ensure_repository(str(repo.resolve()), "test")
+
+    impl = CodeChunk(
+        id=hashlib.sha256(b"impl").hexdigest(),
+        relative_path="src/models/llm_response.py",
+        language="python",
+        symbol="LlmResponse.create",
+        kind="method",
+        start_line=10,
+        end_line=25,
+        content=(
+            "    @classmethod\n"
+            "    def create(cls, resp):\n"
+            "        return cls(error_code='UNKNOWN_ERROR')"
+        ),
+        content_hash="impl",
+        embedding=(1.0, 0.0),
+    )
+    test_chunk = CodeChunk(
+        id=hashlib.sha256(b"test").hexdigest(),
+        relative_path="tests/models/test_llm_response.py",
+        language="python",
+        symbol="test_llm_response_create_no_candidates",
+        kind="function",
+        start_line=5,
+        end_line=12,
+        content=(
+            "def test_llm_response_create_no_candidates():\n"
+            "    return LlmResponse.create(resp)"
+        ),
+        content_hash="test",
+        embedding=(1.0, 0.0),
+    )
+    other = _chunk("other", "def other(): pass", path="src/other.py")
+
+    storage.replace_file(
+        repository_id=repo_id,
+        relative_path=impl.relative_path,
+        language="python",
+        content_hash="h1",
+        size_bytes=100,
+        chunks=[impl],
+        definitions=[SymbolDefinition("create", "LlmResponse.create", "method", 10, 25)],
+        edges=[],
+    )
+    storage.replace_file(
+        repository_id=repo_id,
+        relative_path=test_chunk.relative_path,
+        language="python",
+        content_hash="h2",
+        size_bytes=100,
+        chunks=[test_chunk],
+        definitions=[
+            SymbolDefinition(
+                "test_llm_response_create_no_candidates",
+                "test_llm_response_create_no_candidates",
+                "function",
+                5,
+                12,
+            )
+        ],
+        edges=[SymbolEdge("test_llm_response_create_no_candidates", "create", "call", 6)],
+    )
+    monkeypatch.setattr(storage, "lexical_search", lambda *_: [other, test_chunk])
+    retriever = HybridRetriever(
+        storage,
+        HashingEmbedder(),
+        enable_vector=False,
+        enable_graph=False,
+        enable_module_evidence=True,
+    )
+
+    hits, stages = retriever.search_with_candidates(
+        repo, "LLM 响应没有候选结果时返回什么错误？", top_k=2
+    )
+    assert [hit.chunk.id for hit in hits] == [other.id, impl.id]
+    assert stages["test_bridge"][0].id == impl.id
+    assert not hits[-1].chunk.embedding
+
+    # Explicit test queries must preserve the test chunk instead of swapping it.
+    test_hits, test_stages = retriever.search_with_candidates(
+        repo, "Where is the test for LlmResponse.create?", top_k=2
+    )
+    assert [hit.chunk.id for hit in test_hits] == [other.id, test_chunk.id]
+    assert "test_bridge" not in test_stages

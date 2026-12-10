@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import atexit
 from collections import defaultdict
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Lock
 from time import perf_counter
 from typing import TYPE_CHECKING
 
@@ -13,6 +15,7 @@ from codeatlas.embeddings import Embedder
 from codeatlas.focused_evidence import (
     architecture_evidence_query,
     call_evidence_query,
+    is_test_path,
     lexical_module_anchor,
     lexical_module_query,
     module_evidence_query,
@@ -20,7 +23,10 @@ from codeatlas.focused_evidence import (
     rank_architecture_evidence,
     rank_call_evidence,
     rank_module_evidence,
+    rank_test_implementation_evidence,
+    replace_test_with_implementation,
     reserve_evidence_slots,
+    wants_runtime_implementation,
 )
 from codeatlas.models import CodeChunk, SearchHit
 from codeatlas.query_rewrite import MultiQueryRetriever, QueryRewriter
@@ -29,6 +35,20 @@ from codeatlas.storage import Storage
 if TYPE_CHECKING:
     from codeatlas.adaptive_retrieval import AdaptiveRetriever
     from codeatlas.exact_navigation import ExactNavigationRetriever
+
+_embed_executor: ThreadPoolExecutor | None = None
+_embed_executor_lock = Lock()
+
+
+def _shared_embed_executor() -> ThreadPoolExecutor:
+    global _embed_executor
+    with _embed_executor_lock:
+        if _embed_executor is None:
+            _embed_executor = ThreadPoolExecutor(
+                max_workers=2, thread_name_prefix="codeatlas-embed"
+            )
+            atexit.register(_embed_executor.shutdown, wait=False)
+        return _embed_executor
 
 
 def _dot(left: tuple[float, ...], right: tuple[float, ...]) -> float:
@@ -80,6 +100,7 @@ class HybridRetriever:
         self.max_chunks_per_file = max_chunks_per_file
         if not enable_lexical and not enable_vector:
             raise ValueError("At least one seed retriever must be enabled")
+        self._repo_id_cache: dict[str, int] = {}
 
     def search(self, repository: Path, query: str, *, top_k: int = 10) -> list[SearchHit]:
         return self.search_many(repository, (query,), top_k=top_k)[0]
@@ -123,27 +144,28 @@ class HybridRetriever:
                 if _profile is not None:
                     _profile[name] = (perf_counter() - start) * 1000
 
+        resolved_repo = str(repository.resolve())
         repository_id = timed(
             "repository_lookup_ms",
-            lambda: self.storage.repository_id(str(repository.resolve())),
+            lambda: self._lookup_repository_id(resolved_repo),
         )
         candidate_limit = max(50, top_k * 5)
         lexical_results: dict[int, list[CodeChunk]] = {}
         if self.enable_vector and nonempty and self.enable_lexical:
-            with ThreadPoolExecutor(max_workers=1) as executor:
-                embedding = executor.submit(
-                    timed,
-                    "embedding_ms",
-                    lambda: self.embedder.embed([query for _, query in nonempty]),
-                )
-                lexical_results = timed(
-                    "lexical_ms",
-                    lambda: {
-                        index: self.storage.lexical_search(repository_id, query, candidate_limit)
-                        for index, query in nonempty
-                    },
-                )
-                vectors = embedding.result()
+            executor = _shared_embed_executor()
+            embedding = executor.submit(
+                timed,
+                "embedding_ms",
+                lambda: self.embedder.embed([query for _, query in nonempty]),
+            )
+            lexical_results = timed(
+                "lexical_ms",
+                lambda: {
+                    index: self.storage.lexical_search(repository_id, query, candidate_limit)
+                    for index, query in nonempty
+                },
+            )
+            vectors = embedding.result()
         else:
             if self.enable_lexical:
                 lexical_results = timed(
@@ -296,6 +318,18 @@ class HybridRetriever:
                 repository_id, query, ranking, ranked, chunks, graph_ranks, scores,
                 candidates=candidates, profile=profile,
             )
+        if self.enable_module_evidence and wants_runtime_implementation(query):
+            ranked = self._focus_test_implementations(
+                repository_id,
+                query,
+                ranked,
+                vector,
+                chunks,
+                scores,
+                protected=(set(ranked) - set(first_pass)) | scoped_call_ranks.keys(),
+                candidates=candidates,
+                profile=profile,
+            )
         module_query = self.enable_module_evidence and module_evidence_query(query)
         if self.enable_module_evidence and (
             module_query or (self.enable_lexical_module_anchor and lexical_module_query(query))
@@ -419,6 +453,75 @@ class HybridRetriever:
             candidates["module_evidence"] = evidence
         if profile is not None:
             profile["module_evidence_ms"] = (perf_counter() - started) * 1000
+        return result
+
+    def _lookup_repository_id(self, resolved_path: str) -> int:
+        cached = self._repo_id_cache.get(resolved_path)
+        if cached is not None:
+            return cached
+        repo_id = self.storage.repository_id(resolved_path)
+        self._repo_id_cache[resolved_path] = repo_id
+        return repo_id
+
+    def _focus_test_implementations(
+        self,
+        repository_id: int,
+        query: str,
+        first_pass: list[str],
+        vector: Sequence[CodeChunk],
+        chunks: dict[str, CodeChunk],
+        scores: dict[str, float],
+        *,
+        protected: set[str],
+        candidates: dict[str, list[CodeChunk]] | None,
+        profile: dict[str, float] | None,
+    ) -> list[str]:
+        started = perf_counter()
+        test_chunks: list[CodeChunk] = []
+        test_rank_by_id: dict[str, int] = {}
+        seen: set[str] = set()
+        for rank, chunk_id in enumerate(first_pass[:5], start=1):
+            chunk = chunks[chunk_id]
+            if is_test_path(chunk.relative_path) and chunk.id not in seen:
+                seen.add(chunk.id)
+                test_chunks.append(chunk)
+                test_rank_by_id[chunk.id] = rank
+        for rank, chunk in enumerate(vector[:3], start=1):
+            if is_test_path(chunk.relative_path) and chunk.id not in seen:
+                seen.add(chunk.id)
+                test_chunks.append(chunk)
+                test_rank_by_id[chunk.id] = rank
+        if not test_chunks:
+            return first_pass
+        raw_targets = self.storage.test_implementation_targets(
+            repository_id, test_chunks[:3]
+        )
+        resolved = rank_test_implementation_evidence(
+            query, raw_targets, test_rank_by_id=test_rank_by_id
+        )
+        if candidates is not None:
+            candidates["test_bridge"] = [target for _, target in resolved]
+        if not resolved:
+            if profile is not None:
+                profile["test_bridge_ms"] = (perf_counter() - started) * 1000
+            return first_pass
+        for _, target in resolved:
+            chunks.setdefault(target.id, target)
+        result, added = replace_test_with_implementation(
+            first_pass,
+            resolved,
+            chunks,
+            max_chunks_per_file=self.max_chunks_per_file,
+            protected=protected,
+        )
+        for test_id, target in resolved:
+            if target.id in added:
+                scores.setdefault(
+                    target.id,
+                    scores.get(test_id, 1.0 / (self.rrf_k + 1)),
+                )
+        if profile is not None:
+            profile["test_bridge_ms"] = (perf_counter() - started) * 1000
         return result
 
     def _vector_search(

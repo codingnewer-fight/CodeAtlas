@@ -5,6 +5,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
+from threading import Lock
 from time import perf_counter
 from typing import Literal
 
@@ -22,16 +23,43 @@ from codeatlas.answering import (
 )
 from codeatlas.index_jobs import IndexJobManager
 from codeatlas.repository_catalog import repository_payload, source_excerpt
-from codeatlas.runtime import build_runtime
+from codeatlas.runtime import Runtime, build_runtime
+from codeatlas.settings import Settings
+
+_DEFAULT_BUILD_RUNTIME = build_runtime
+_runtime_lock = Lock()
+_cached_runtime: tuple[Settings, Runtime] | None = None
 
 index_jobs = IndexJobManager()
 WEB_DIRECTORY = Path(__file__).parent / "web"
+
+
+def _get_runtime() -> Runtime:
+    if build_runtime is not _DEFAULT_BUILD_RUNTIME:
+        return build_runtime()
+    settings = Settings.from_env()
+    global _cached_runtime
+    with _runtime_lock:
+        if _cached_runtime is not None and _cached_runtime[0] == settings:
+            return _cached_runtime[1]
+        runtime = build_runtime(settings)
+        previous = _cached_runtime
+        _cached_runtime = (settings, runtime)
+    if previous is not None:
+        previous[1].storage.close()
+    return runtime
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     yield
     index_jobs.shutdown(wait=False)
+    global _cached_runtime
+    with _runtime_lock:
+        previous = _cached_runtime
+        _cached_runtime = None
+    if previous is not None:
+        previous[1].storage.close()
 
 
 app = FastAPI(title="CodeAtlas API", version="0.21.0", lifespan=lifespan)
@@ -146,7 +174,7 @@ def register_repository(request: RepositoryCreateRequest) -> dict[str, object]:
     if not repository.is_dir():
         raise HTTPException(status_code=400, detail="Repository path is not a directory")
     try:
-        runtime = build_runtime()
+        runtime = _get_runtime()
         repository_id = runtime.storage.ensure_repository(
             str(repository), runtime.embedder.identity
         )
@@ -159,7 +187,7 @@ def register_repository(request: RepositoryCreateRequest) -> dict[str, object]:
 
 @app.get("/repositories")
 def list_repositories() -> dict[str, object]:
-    runtime = build_runtime()
+    runtime = _get_runtime()
     return {
         "repositories": [
             repository_payload(
@@ -174,7 +202,7 @@ def list_repositories() -> dict[str, object]:
 
 @app.get("/repositories/{repository_id}")
 def get_repository(repository_id: int) -> dict[str, object]:
-    runtime = build_runtime()
+    runtime = _get_runtime()
     try:
         return _repository_response(runtime, repository_id)
     except KeyError as error:
@@ -183,7 +211,7 @@ def get_repository(repository_id: int) -> dict[str, object]:
 
 @app.post("/repositories/{repository_id}/index", status_code=202)
 def reindex_repository(repository_id: int) -> dict[str, object]:
-    runtime = build_runtime()
+    runtime = _get_runtime()
     try:
         record = runtime.storage.repository(repository_id)
         return index_jobs.submit(Path(record.root_path)).to_dict()
@@ -195,7 +223,7 @@ def reindex_repository(repository_id: int) -> dict[str, object]:
 
 @app.delete("/repositories/{repository_id}")
 def delete_repository(repository_id: int) -> dict[str, object]:
-    runtime = build_runtime()
+    runtime = _get_runtime()
     try:
         record = runtime.storage.repository(repository_id)
     except KeyError as error:
@@ -224,7 +252,7 @@ def repository_source(
     end_line: int = 1,
     context_lines: int = 3,
 ) -> dict[str, object]:
-    runtime = build_runtime()
+    runtime = _get_runtime()
     try:
         record = runtime.storage.repository(repository_id)
         return source_excerpt(
@@ -245,7 +273,7 @@ def repository_source(
 @app.post("/index")
 def index_repository(request: IndexRequest) -> dict[str, object]:
     try:
-        stats = build_runtime().indexer.index(Path(request.repository))
+        stats = _get_runtime().indexer.index(Path(request.repository))
         return asdict(stats)
     except (OSError, ValueError) as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
@@ -285,7 +313,7 @@ def cancel_index_job(job_id: str) -> dict[str, object]:
 @app.post("/search")
 def search(request: SearchRequest) -> dict[str, object]:
     try:
-        hits = build_runtime().query_retriever.search(
+        hits = _get_runtime().query_retriever.search(
             Path(request.repository), request.query, top_k=request.top_k
         )
     except RuntimeError as error:
@@ -314,7 +342,7 @@ def search(request: SearchRequest) -> dict[str, object]:
 @app.post("/ask")
 def ask(request: AskRequest) -> dict[str, object]:
     try:
-        result = build_runtime().answerer.ask(
+        result = _get_runtime().answerer.ask(
             Path(request.repository),
             request.query,
             history=_history(request),
@@ -333,7 +361,7 @@ def ask(request: AskRequest) -> dict[str, object]:
 def ask_stream(request: AskRequest) -> StreamingResponse:
     started = perf_counter()
     try:
-        runtime = build_runtime()
+        runtime = _get_runtime()
         history = _history(request)
         hits = runtime.answerer.retrieve(
             Path(request.repository),

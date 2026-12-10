@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass
 from codeatlas.models import SearchHit
 
 CITATION_PATTERN = re.compile(r"\[\[([^\[\]\r\n]+)\]\]")
+_RANGE_MARKER = re.compile(r"^(?P<path>[^:\r\n]+):(?P<start>\d+)(?:-(?P<end>\d+))?$")
 
 
 @dataclass(slots=True, frozen=True)
@@ -43,6 +44,26 @@ def markdown_lines(text: str) -> Iterator[tuple[str, bool]]:
             yield line, True
 
 
+def _is_covered_citation(
+    marker: str,
+    allowed: set[str],
+    spans_by_path: dict[str, list[tuple[int, int]]],
+) -> bool:
+    if marker in allowed:
+        return True
+    match = _RANGE_MARKER.fullmatch(marker)
+    if match is None:
+        return False
+    spans = spans_by_path.get(match.group("path"))
+    if not spans:
+        return False
+    start = int(match.group("start"))
+    end = int(match.group("end") or start)
+    if start < 1 or end < start:
+        return False
+    return any(chunk_start <= start and end <= chunk_end for chunk_start, chunk_end in spans)
+
+
 def audit_citations(answer: str, hits: Sequence[SearchHit]) -> CitationAudit:
     cited = tuple(
         dict.fromkeys(
@@ -53,8 +74,17 @@ def audit_citations(answer: str, hits: Sequence[SearchHit]) -> CitationAudit:
         )
     )
     allowed = {hit.chunk.citation for hit in hits}
-    valid = tuple(item for item in cited if item in allowed)
-    invalid = tuple(item for item in cited if item not in allowed)
+    spans_by_path: dict[str, list[tuple[int, int]]] = {}
+    for hit in hits:
+        spans_by_path.setdefault(hit.chunk.relative_path, []).append(
+            (hit.chunk.start_line, hit.chunk.end_line)
+        )
+    valid = tuple(
+        item for item in cited if _is_covered_citation(item, allowed, spans_by_path)
+    )
+    invalid = tuple(
+        item for item in cited if not _is_covered_citation(item, allowed, spans_by_path)
+    )
     return CitationAudit(
         cited=cited,
         valid=valid,

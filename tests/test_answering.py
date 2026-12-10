@@ -469,3 +469,20 @@ def test_direct_call_falls_back_for_missing_receiver_or_qualified_request(
         "Where does refresh_token call other.retry_login?",
     ):
         assert answerer.ask(tmp_path, question).method == "model"
+
+
+def test_citation_audit_allows_subrange_inside_supplied_chunk_and_rejects_out_of_bounds(
+    tmp_path: Path,
+) -> None:
+    answerer = RepositoryAnswerer(_Retriever([_hit()]), _settings(tmp_path))
+    contained = answerer._guard_answer(
+        "It retries [[src/auth.py:12-18]] on line [[src/auth.py:15]].", [_hit()]
+    )
+    assert contained.grounded is True
+    assert contained.citation_audit is not None
+    assert contained.citation_audit.valid == ("src/auth.py:12-18", "src/auth.py:15")
+    assert contained.citation_audit.invalid == ()
+
+    out_of_bounds = answerer._guard_answer("See [[src/auth.py:8-18]].", [_hit()])
+    assert out_of_bounds.grounded is False
+    assert out_of_bounds.refusal_reason == "invalid_citations"

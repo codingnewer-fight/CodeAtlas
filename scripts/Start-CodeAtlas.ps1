@@ -125,6 +125,8 @@ try {
             if ($config.models) { $env:OLLAMA_MODELS = Resolve-ProjectPath $config.models }
             $env:OLLAMA_HOST = "127.0.0.1:$ollamaPort"
             $env:OLLAMA_KEEP_ALIVE = '1m'
+            $env:OLLAMA_FLASH_ATTENTION = '1'
+            $env:OLLAMA_KV_CACHE_TYPE = 'q8_0'
             $process = Start-LocalProcess $ollama @('serve') 'ollama'
             $startedOllama = Get-ProcessRecord $process
             $run.ollama = $startedOllama

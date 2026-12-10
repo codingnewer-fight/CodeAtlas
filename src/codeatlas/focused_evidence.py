@@ -4,7 +4,11 @@ import re
 from collections.abc import Sequence
 from pathlib import PurePosixPath
 
-from codeatlas.call_ranking import prefers_runtime_code, runtime_weight
+from codeatlas.call_ranking import (
+    _EXPLICIT_NON_RUNTIME,
+    prefers_runtime_code,
+    runtime_weight,
+)
 from codeatlas.direct_calls import named_call_request
 from codeatlas.models import CodeChunk
 from codeatlas.text import code_tokens
@@ -246,3 +250,117 @@ def reserve_evidence_slots(
             retained.append(chunk_id)
             result_counts[path] = count + 1
     return [*prefix, *retained[: slots - len(added)], *added], added
+
+
+def _test_module_stem(path: str) -> str | None:
+    stem = PurePosixPath(path).stem.casefold()
+    if stem.startswith("test_") and len(stem) > 5:
+        return stem[5:]
+    if stem.endswith("_test") and len(stem) > 5:
+        return stem[:-5]
+    return None
+
+
+def is_test_path(path: str) -> bool:
+    parts = path.casefold().split("/")
+    if any(part in {"tests", "test"} for part in parts[:-1]):
+        return True
+    return _test_module_stem(path) is not None
+
+
+def wants_runtime_implementation(query: str) -> bool:
+    return not bool(_EXPLICIT_NON_RUNTIME.search(query.strip()))
+
+
+def rank_test_implementation_evidence(
+    query: str,
+    candidates: Sequence[tuple[CodeChunk, str, str, CodeChunk]],
+    *,
+    test_rank_by_id: dict[str, int],
+) -> list[tuple[str, CodeChunk]]:
+    """Rank runtime implementation chunks invoked by top-ranked unit tests."""
+    query_terms = _terms(query, aliases=True)
+    best_by_chunk: dict[str, tuple[tuple[int, int, int, int], str, CodeChunk]] = {}
+    for test_chunk, sym_name, sym_qualified_name, target in candidates:
+        if runtime_weight(target.relative_path) < 1.0:
+            continue
+        if target.kind not in {"function", "method", "class"}:
+            continue
+        structural = 0
+        test_stem = _test_module_stem(test_chunk.relative_path)
+        target_stem = PurePosixPath(target.relative_path).stem.casefold()
+        if test_stem and (
+            target_stem == test_stem
+            or target_stem.rstrip("s") == test_stem.rstrip("s")
+        ):
+            structural += 3
+        if "." in sym_qualified_name and sym_qualified_name in test_chunk.content:
+            structural += 4
+        elif "." in sym_qualified_name:
+            owner = sym_qualified_name.split(".", 1)[0]
+            if owner in test_chunk.content:
+                structural += 3
+        elif sym_name in test_chunk.symbol:
+            structural += 2
+        if structural < 4:
+            continue
+        overlap = len(query_terms & _terms(f"{_title(target)} {target.content}", aliases=True))
+        test_rank = test_rank_by_id.get(test_chunk.id, 99)
+        key = (structural, -test_rank, overlap, -target.start_line)
+        previous = best_by_chunk.get(target.id)
+        if previous is None or key > previous[0]:
+            best_by_chunk[target.id] = (key, test_chunk.id, target)
+    ordered = sorted(best_by_chunk.values(), key=lambda item: item[0], reverse=True)
+    return [(test_id, target) for _, test_id, target in ordered]
+
+
+def replace_test_with_implementation(
+    first_pass: list[str],
+    resolved: Sequence[tuple[str, CodeChunk]],
+    chunks: dict[str, CodeChunk],
+    *,
+    max_chunks_per_file: int | None,
+    protected: set[str],
+    max_replacements: int = 1,
+) -> tuple[list[str], list[str]]:
+    """Swap a high-confidence runtime implementation in place of its retrieved test chunk."""
+    if not first_pass or not resolved or max_replacements < 1:
+        return first_pass, []
+    result = list(first_pass)
+    added: list[str] = []
+    file_counts: dict[str, int] = {}
+    for chunk_id in result:
+        path = chunks[chunk_id].relative_path
+        file_counts[path] = file_counts.get(path, 0) + 1
+
+    for test_id, target in resolved:
+        if len(added) >= max_replacements:
+            break
+        if target.id in result:
+            continue
+        if (
+            max_chunks_per_file is not None
+            and file_counts.get(target.relative_path, 0) >= max_chunks_per_file
+        ):
+            continue
+        replace_index: int | None = None
+        if test_id in result and test_id not in protected:
+            replace_index = result.index(test_id)
+        else:
+            replace_index = next(
+                (
+                    idx
+                    for idx in range(len(result) - 1, -1, -1)
+                    if result[idx] not in protected
+                    and is_test_path(chunks[result[idx]].relative_path)
+                ),
+                None,
+            )
+        if replace_index is None:
+            continue
+        old_path = chunks[result[replace_index]].relative_path
+        file_counts[old_path] = max(0, file_counts.get(old_path, 1) - 1)
+        result[replace_index] = target.id
+        file_counts[target.relative_path] = file_counts.get(target.relative_path, 0) + 1
+        added.append(target.id)
+    return result, added

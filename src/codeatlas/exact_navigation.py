@@ -36,6 +36,16 @@ class ExactNavigationRetriever:
     def __init__(self, storage: Storage, fallback: Retriever) -> None:
         self.storage = storage
         self.fallback = fallback
+        self._repo_id_cache: dict[str, int] = {}
+
+    def _repository_id(self, repository: Path) -> int:
+        resolved = str(repository.resolve())
+        cached = self._repo_id_cache.get(resolved)
+        if cached is not None:
+            return cached
+        repo_id = self.storage.repository_id(resolved)
+        self._repo_id_cache[resolved] = repo_id
+        return repo_id
 
     def _exact(self, repository: Path, query: str, top_k: int) -> tuple[str, list[SearchHit]]:
         if top_k < 1:
@@ -44,14 +54,14 @@ class ExactNavigationRetriever:
         if identifier is None:
             return "hybrid", []
         if _FILE.fullmatch(identifier) and not {"..", "."}.intersection(identifier.split("/")):
-            repository_id = self.storage.repository_id(str(repository.resolve()))
+            repository_id = self._repository_id(repository)
             chunks = self.storage.exact_file(repository_id, identifier, top_k)
             if chunks:
                 return "exact_file", [
                     SearchHit(chunk=chunk, score=1.0 / rank) for rank, chunk in enumerate(chunks, 1)
                 ]
         elif _SYMBOL.fullmatch(identifier):
-            repository_id = self.storage.repository_id(str(repository.resolve()))
+            repository_id = self._repository_id(repository)
             chunk = self.storage.exact_symbol(repository_id, identifier)
             if chunk is not None:
                 return "exact_symbol", [SearchHit(chunk=chunk, score=1.0)]

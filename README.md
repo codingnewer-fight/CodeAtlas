@@ -313,6 +313,8 @@ RepoProbe 一键基准的工作区结构、固定 commit 策略和结果解读�
 
 按词法文件名补查还需要 `CODEATLAS_LEXICAL_MODULE_ANCHOR_ENABLED=true`。两种复杂题策略与原基线的双仓库比较见 [词法文件补查与检索总测](docs/benchmarks/LEXICAL_MODULE_RECALL.md)。
 
+测试到实现的图谱桥接、检索路径存储加速（免反序列化向量 + SQLite 连接复用）与子行号引用校验的复现报告见 [图谱桥接与存储检索性能评测](docs/benchmarks/TEST_BRIDGE_AND_STORAGE_PERF.md)。
+
 ## 4. 开发与验证
 
 ```powershell

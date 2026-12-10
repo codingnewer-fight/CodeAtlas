@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
+import weakref
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -12,6 +14,34 @@ from codeatlas.models import CodeChunk, RepositoryRecord, SymbolDefinition, Symb
 from codeatlas.text import code_tokens, fts_query, lexical_document
 
 CURRENT_INDEX_VERSION = 4
+
+_CHUNK_COLUMNS = (
+    "id, relative_path, language, symbol, kind, "
+    "start_line, end_line, content, content_hash, vector_key"
+)
+_CHUNK_COLUMNS_C = (
+    "c.id, c.relative_path, c.language, c.symbol, c.kind, "
+    "c.start_line, c.end_line, c.content, c.content_hash, c.vector_key"
+)
+_TRIVIAL_CALL_TARGETS = frozenset(
+    {
+        "abs", "all", "any", "append", "assert", "bool", "bytes", "callable", "dict",
+        "enumerate", "extend", "float", "format", "getattr", "hasattr", "int", "isinstance",
+        "issubclass", "items", "iter", "join", "keys", "len", "list", "max", "min", "next",
+        "open", "print", "range", "repr", "reversed", "set", "setattr", "sorted", "str",
+        "sum", "super", "tuple", "type", "update", "values", "zip",
+        "MagicMock", "Mock", "AsyncMock", "patch", "raises", "parametrize", "fixture",
+    }
+)
+
+
+def _close_connections(connections: list[sqlite3.Connection]) -> None:
+    while connections:
+        conn = connections.pop()
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -106,6 +136,10 @@ class Storage:
     def __init__(self, database_path: Path) -> None:
         self.database_path = database_path
         self.database_path.parent.mkdir(parents=True, exist_ok=True)
+        self._local = threading.local()
+        self._conn_lock = threading.Lock()
+        self._connections: list[sqlite3.Connection] = []
+        self._finalizer = weakref.finalize(self, _close_connections, self._connections)
         with self.connect() as connection:
             connection.executescript(SCHEMA)
             repository_columns = {
@@ -127,19 +161,41 @@ class Storage:
                 """
             )
 
-    @contextmanager
-    def connect(self) -> Iterator[sqlite3.Connection]:
+    def _thread_connection(self) -> sqlite3.Connection:
+        connection: sqlite3.Connection | None = getattr(self._local, "connection", None)
+        if connection is not None:
+            return connection
         connection = sqlite3.connect(self.database_path, timeout=30)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA journal_mode = WAL")
+        connection.execute("PRAGMA synchronous = NORMAL")
+        connection.execute("PRAGMA temp_store = MEMORY")
+        connection.execute("PRAGMA cache_size = -65536")
+        connection.execute("PRAGMA mmap_size = 268435456")
+        self._local.connection = connection
+        with self._conn_lock:
+            self._connections.append(connection)
+        return connection
+
+    def close(self) -> None:
+        self._local = threading.local()
+        with self._conn_lock:
+            _close_connections(self._connections)
+
+    @contextmanager
+    def read(self) -> Iterator[sqlite3.Connection]:
+        yield self._thread_connection()
+
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        connection = self._thread_connection()
         try:
             yield connection
             connection.commit()
         except Exception:
             connection.rollback()
             raise
-        finally:
-            connection.close()
 
     def ensure_repository(self, root_path: str, embedding_identity: str) -> int:
         with self.connect() as connection:
@@ -182,7 +238,7 @@ class Storage:
             return int(row["id"])
 
     def repository_id(self, root_path: str) -> int:
-        with self.connect() as connection:
+        with self.read() as connection:
             row = connection.execute(
                 "SELECT id FROM repositories WHERE root_path = ?", (root_path,)
             ).fetchone()
@@ -191,7 +247,7 @@ class Storage:
         return int(row["id"])
 
     def repository(self, repository_id: int) -> RepositoryRecord:
-        with self.connect() as connection:
+        with self.read() as connection:
             row = connection.execute(
                 self._repository_summary_query("WHERE r.id = ?"),
                 (repository_id,),
@@ -201,7 +257,7 @@ class Storage:
         return self._row_to_repository(row)
 
     def repositories(self) -> list[RepositoryRecord]:
-        with self.connect() as connection:
+        with self.read() as connection:
             rows = connection.execute(
                 self._repository_summary_query("ORDER BY r.updated_at DESC, r.id DESC")
             ).fetchall()
@@ -375,20 +431,20 @@ class Storage:
     def exact_symbol(self, repository_id: int, identifier: str) -> CodeChunk | None:
         # The left join keeps unindexed definitions in the ambiguity check.
         column = "qualified_name" if "." in identifier else "name"
-        with self.connect() as connection:
+        with self.read() as connection:
             rows = connection.execute(
                 f"""
-                SELECT c.*
+                SELECT {_CHUNK_COLUMNS_C}
                 FROM symbols s LEFT JOIN chunks c ON c.id = s.chunk_id
                 WHERE s.repository_id = ? AND s.{column} = ?
                 LIMIT 2
                 """,
                 (repository_id, identifier),
             ).fetchall()
-        return self._row_to_chunk(rows[0]) if len(rows) == 1 and rows[0]["id"] else None
+        return self._row_to_chunk_light(rows[0]) if len(rows) == 1 and rows[0]["id"] else None
 
     def exact_file(self, repository_id: int, path: str, limit: int) -> list[CodeChunk]:
-        with self.connect() as connection:
+        with self.read() as connection:
             if "/" in path:
                 files = connection.execute(
                     "SELECT id FROM files WHERE repository_id = ? AND relative_path = ?",
@@ -406,20 +462,20 @@ class Storage:
             if len(files) != 1:
                 return []
             rows = connection.execute(
-                """
-                SELECT * FROM chunks WHERE file_id = ?
+                f"""
+                SELECT {_CHUNK_COLUMNS} FROM chunks WHERE file_id = ?
                 ORDER BY start_line, end_line, id LIMIT ?
                 """,
                 (files[0]["id"], limit),
             ).fetchall()
-        return [self._row_to_chunk(row) for row in rows]
+        return [self._row_to_chunk_light(row) for row in rows]
 
     def lexical_search(self, repository_id: int, query: str, limit: int) -> list[CodeChunk]:
         expression = fts_query(query)
-        with self.connect() as connection:
+        with self.read() as connection:
             rows = connection.execute(
-                """
-                SELECT c.*
+                f"""
+                SELECT {_CHUNK_COLUMNS_C}
                 FROM chunks_fts
                 JOIN chunks c ON c.id = chunks_fts.chunk_id
                 WHERE chunks_fts MATCH ? AND chunks_fts.repository_id = ?
@@ -428,7 +484,7 @@ class Storage:
                 """,
                 (expression, repository_id, limit),
             ).fetchall()
-        return [self._row_to_chunk(row) for row in rows]
+        return [self._row_to_chunk_light(row) for row in rows]
 
     def source_chunks_in_files(
         self, repository_id: int, paths: Sequence[str], *, limit_per_file: int
@@ -437,13 +493,11 @@ class Storage:
         if not paths or limit_per_file < 1:
             return []
         chunks = []
-        with self.connect() as connection:
+        with self.read() as connection:
             for path in paths:
                 rows = connection.execute(
-                    """
-                    SELECT c.id, c.relative_path, c.language, c.symbol, c.kind,
-                           c.start_line, c.end_line, c.content, c.content_hash,
-                           c.vector_key, '[]' AS embedding_json
+                    f"""
+                    SELECT {_CHUNK_COLUMNS_C}
                     FROM files f JOIN chunks c ON c.file_id = f.id
                     WHERE f.repository_id = ? AND f.relative_path = ?
                     ORDER BY c.start_line, c.end_line, c.id
@@ -451,11 +505,11 @@ class Storage:
                     """,
                     (repository_id, path, limit_per_file),
                 )
-                chunks.extend(self._row_to_chunk(row) for row in rows)
+                chunks.extend(self._row_to_chunk_light(row) for row in rows)
         return chunks
 
     def all_chunks(self, repository_id: int) -> list[CodeChunk]:
-        with self.connect() as connection:
+        with self.read() as connection:
             rows = connection.execute(
                 "SELECT * FROM chunks WHERE repository_id = ?", (repository_id,)
             ).fetchall()
@@ -467,16 +521,79 @@ class Storage:
         if not vector_keys:
             return []
         placeholders = ",".join("?" for _ in vector_keys)
-        with self.connect() as connection:
+        with self.read() as connection:
             rows = connection.execute(
                 f"""
-                SELECT * FROM chunks
+                SELECT {_CHUNK_COLUMNS} FROM chunks
                 WHERE repository_id = ? AND vector_key IN ({placeholders})
                 """,
                 (repository_id, *vector_keys),
             ).fetchall()
-        chunks_by_key = {int(row["vector_key"]): self._row_to_chunk(row) for row in rows}
+        chunks_by_key = {int(row["vector_key"]): self._row_to_chunk_light(row) for row in rows}
         return [chunks_by_key[key] for key in vector_keys if key in chunks_by_key]
+
+    def test_implementation_targets(
+        self,
+        repository_id: int,
+        test_chunks: Sequence[CodeChunk],
+        *,
+        limit_per_test: int = 16,
+    ) -> list[tuple[CodeChunk, str, str, CodeChunk]]:
+        """Resolve runtime symbols directly invoked inside retrieved test chunks."""
+        if not test_chunks or limit_per_test < 1:
+            return []
+        results: list[tuple[CodeChunk, str, str, CodeChunk]] = []
+        with self.read() as connection:
+            for test_chunk in test_chunks:
+                file_row = connection.execute(
+                    "SELECT id FROM files WHERE repository_id = ? AND relative_path = ?",
+                    (repository_id, test_chunk.relative_path),
+                ).fetchone()
+                if file_row is None:
+                    continue
+                edge_rows = connection.execute(
+                    """
+                    SELECT DISTINCT target_name
+                    FROM edges
+                    WHERE file_id = ? AND kind = 'call' AND line BETWEEN ? AND ?
+                    LIMIT 64
+                    """,
+                    (int(file_row["id"]), test_chunk.start_line, test_chunk.end_line),
+                ).fetchall()
+                targets = [
+                    str(row["target_name"])
+                    for row in edge_rows
+                    if str(row["target_name"]) not in _TRIVIAL_CALL_TARGETS
+                ]
+                if not targets:
+                    continue
+                placeholders = ",".join("?" for _ in targets)
+                rows = connection.execute(
+                    f"""
+                    SELECT s.name AS sym_name, s.qualified_name AS sym_qualified_name,
+                           {_CHUNK_COLUMNS_C}
+                    FROM symbols s
+                    JOIN chunks c ON c.id = s.chunk_id
+                    WHERE s.repository_id = ?
+                      AND s.name IN ({placeholders})
+                      AND s.chunk_id IS NOT NULL
+                    LIMIT ?
+                    """,
+                    (repository_id, *targets, limit_per_test * 4),
+                ).fetchall()
+                for row in rows:
+                    chunk = self._row_to_chunk_light(row)
+                    if chunk.relative_path == test_chunk.relative_path:
+                        continue
+                    results.append(
+                        (
+                            test_chunk,
+                            str(row["sym_name"]),
+                            str(row["sym_qualified_name"]),
+                            chunk,
+                        )
+                    )
+        return results
 
     def scoped_call_sites(
         self, repository_id: int, caller: str, terms: set[str], *, limit: int = 3
@@ -484,7 +601,7 @@ class Storage:
         """Return indexed chunks covering relevant outgoing call lines within one definition."""
         if not terms or limit < 1:
             return []
-        with self.connect() as connection:
+        with self.read() as connection:
             column = "qualified_name" if "." in caller else "name"
             scopes = connection.execute(
                 f"""
@@ -529,13 +646,13 @@ class Storage:
                       AND chunks.end_line >= target_lines.line
                     GROUP BY chunks.id
                 )
-                SELECT c.* FROM candidates JOIN chunks c ON c.id = candidates.id
+                SELECT {_CHUNK_COLUMNS_C} FROM candidates JOIN chunks c ON c.id = candidates.id
                 ORDER BY candidates.priority, c.end_line - c.start_line, c.start_line, c.id
                 LIMIT ?
                 """,
                 (*values, file_id, limit),
             ).fetchall()
-        return [self._row_to_chunk(row) for row in rows]
+        return [self._row_to_chunk_light(row) for row in rows]
 
     def graph_neighbors(
         self,
@@ -547,7 +664,7 @@ class Storage:
         if not seed_chunk_ids:
             return []
         placeholders = ",".join("?" for _ in seed_chunk_ids)
-        with self.connect() as connection:
+        with self.read() as connection:
             seed_symbols = connection.execute(
                 f"""
                 SELECT name, qualified_name
@@ -622,14 +739,14 @@ class Storage:
             unique_ids = unique_ids[:limit]
             chunk_placeholders = ",".join("?" for _ in unique_ids)
             chunk_rows = connection.execute(
-                f"SELECT * FROM chunks WHERE id IN ({chunk_placeholders})",
+                f"SELECT {_CHUNK_COLUMNS} FROM chunks WHERE id IN ({chunk_placeholders})",
                 unique_ids,
             ).fetchall()
-            chunks_by_id = {str(row["id"]): self._row_to_chunk(row) for row in chunk_rows}
+            chunks_by_id = {str(row["id"]): self._row_to_chunk_light(row) for row in chunk_rows}
             return [chunks_by_id[item] for item in unique_ids if item in chunks_by_id]
 
     def graph_counts(self, repository_id: int) -> tuple[int, int]:
-        with self.connect() as connection:
+        with self.read() as connection:
             symbols = connection.execute(
                 "SELECT COUNT(*) FROM symbols WHERE repository_id = ?", (repository_id,)
             ).fetchone()[0]
@@ -639,7 +756,7 @@ class Storage:
         return int(symbols), int(edges)
 
     def language_counts(self, repository_id: int) -> dict[str, int]:
-        with self.connect() as connection:
+        with self.read() as connection:
             rows = connection.execute(
                 """
                 SELECT language, COUNT(*) AS file_count
@@ -713,6 +830,21 @@ class Storage:
             candidate = candidate + 1 if candidate < MAX_VECTOR_KEY else 1
             if candidate == start:
                 raise RuntimeError("No free vector keys remain for repository")
+
+    @staticmethod
+    def _row_to_chunk_light(row: sqlite3.Row) -> CodeChunk:
+        return CodeChunk(
+            id=str(row["id"]),
+            relative_path=str(row["relative_path"]),
+            language=str(row["language"]),
+            symbol=str(row["symbol"]),
+            kind=str(row["kind"]),
+            start_line=int(row["start_line"]),
+            end_line=int(row["end_line"]),
+            content=str(row["content"]),
+            content_hash=str(row["content_hash"]),
+            vector_key=int(row["vector_key"]),
+        )
 
     @staticmethod
     def _row_to_chunk(row: sqlite3.Row) -> CodeChunk:

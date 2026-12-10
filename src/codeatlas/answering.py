@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import atexit
 import json
 import re
 from collections.abc import Iterator, Sequence
 from dataclasses import asdict, dataclass
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from pathlib import Path
+from threading import Lock
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -13,6 +17,27 @@ from codeatlas.grounding import CitationAudit, audit_citations, markdown_lines
 from codeatlas.models import SearchHit
 from codeatlas.query_rewrite import Retriever
 from codeatlas.settings import DEFAULT_ANSWER_CONTEXT_MAX_CHARS, Settings
+
+_ORIGINAL_HTTPX_POST = httpx.post
+_ORIGINAL_HTTPX_STREAM = httpx.stream
+_loopback_chat_client: httpx.Client | None = None
+_loopback_chat_lock = Lock()
+
+
+def _get_loopback_chat_client() -> httpx.Client:
+    global _loopback_chat_client
+    with _loopback_chat_lock:
+        if _loopback_chat_client is None:
+            _loopback_chat_client = httpx.Client(
+                trust_env=False,
+                cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=())),
+            )
+            atexit.register(_loopback_chat_client.close)
+        return _loopback_chat_client
+
+
+def _is_loopback(url: str) -> bool:
+    return urlsplit(url).hostname in {"127.0.0.1", "::1", "localhost"}
 
 NO_EVIDENCE_ANSWER = (
     "无法基于当前检索证据给出可靠回答。请确认仓库已经完成索引，并提供更具体的问题。"
@@ -55,9 +80,12 @@ class ChatProviderTimeout(ChatProviderError):
 SYSTEM_PROMPT = """You answer questions about a code repository using only the supplied excerpts.
 Every factual claim about the code must cite one or more excerpt markers exactly as written.
 For example: [[src/auth.py:10-42]]. If evidence is insufficient, say what is missing instead
-of guessing. Explain behavior, data flow and failure cases precisely. Do not invent files,
-symbols or APIs. Conversation history may resolve references such as 'it' or 'that function',
-but it is not evidence; only the current repository excerpts are evidence."""
+of guessing. Explain behavior, data flow and failure cases precisely. For conditional logic
+(if/else/return), verify which exact body executes under each condition—especially negated
+checks such as `is False`, `is None`, or `not`—and state each exact condition paired inline
+with its resulting setting or return value before summarizing. Do not invent files, symbols
+or APIs. Conversation history may resolve references such as 'it' or 'that function', but it
+is not evidence; only the current repository excerpts are evidence."""
 
 _ONE_CALL_QUESTION = re.compile(
     r"^where (?:does|do) [`]?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*[`]? "
@@ -132,7 +160,13 @@ class RepositoryAnswerer:
         self._validate_provider()
         messages = self._messages(question, context_hits, self._history(history))
         try:
-            response = httpx.post(
+            post_fn = (
+                _get_loopback_chat_client().post
+                if httpx.post is _ORIGINAL_HTTPX_POST
+                and _is_loopback(self.settings.resolved_chat_completions_url)
+                else httpx.post
+            )
+            response = post_fn(
                 self.settings.resolved_chat_completions_url,
                 headers={"Authorization": f"Bearer {self.settings.chat_api_key}"},
                 json={
@@ -174,7 +208,13 @@ class RepositoryAnswerer:
         messages = self._messages(question, context_hits, self._history(history))
         parts: list[str] = []
         try:
-            with httpx.stream(
+            stream_fn = (
+                _get_loopback_chat_client().stream
+                if httpx.stream is _ORIGINAL_HTTPX_STREAM
+                and _is_loopback(self.settings.resolved_chat_completions_url)
+                else httpx.stream
+            )
+            with stream_fn(
                 "POST",
                 self.settings.resolved_chat_completions_url,
                 headers={"Authorization": f"Bearer {self.settings.chat_api_key}"},
@@ -302,10 +342,12 @@ class RepositoryAnswerer:
                 "Use the exact [[path:start-end]] markers after the claims they support. "
                 "For repository overviews, summarize the runtime implementation. "
                 "Examples and tests may illustrate one case, never establish the default flow. "
-                "For conditional behavior, copy the exact condition and pair it with what its "
-                "body does. If only a test or example is shown, say which behavior still lacks "
+                "For conditional behavior, copy the exact condition and pair it inline with "
+                "the exact action executed in its body (for example: `if <cond>` -> `<action>`; "
+                "`else` -> `<action>`), without flipping negated flags like `is False` or `not`. "
+                "If only a test or example is shown, say which behavior still lacks "
                 "implementation evidence. Say what is missing when excerpts are insufficient. "
-                "Omit code blocks and restatements."
+                "Avoid multi-line fenced code blocks; keep inline code expressions exact."
             )
         else:
             instruction = (
